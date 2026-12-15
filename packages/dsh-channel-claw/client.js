@@ -136,8 +136,9 @@ window.__ModuleLoader__.load({
       presetNativeLabel: 'Bots 页预设：{preset}',
       presetFollowNative: '跟随 Bots 页（{preset}）',
       presetFallbackPlaceholder: '预设 id（留空跟随 Bots 页）',
-      presetHint: '预设只决定 Agent 的能力组合；模型路由与思考强度仍按本页「思考强度」和 Bots 页配置。角色会话里 /new、/clear、/stop、/status、/compact 只作用于发送者自己的角色会话；未配置角色预设的机器人保持原生分发与命令行为。',
+      presetHint: '预设只决定 Agent 的能力组合；模型路由与思考强度仍按本页「思考强度」和 Bots 页配置。角色会话里 /new、/clear、/stop、/status、/compact 只作用于发送者自己的角色会话；缺省条目使用内置 claw-admin / claw-user，只有明确选择「跟随 Bots 页」的角色保持原生分发与命令行为。',
       presetFallbackHint: '预设列表不可用时可直接填写 preset id；留空表示跟随 Bots 页当前预设。',
+      presetNoDispatcher: '该机器人尚未在 Bots 页配置回答 Agent（dispatcher），角色预设暂不生效；请先在 Bots 页选择回答 Agent。',
       presetSave: '保存 Agent 预设',
       presetReset: '全部恢复默认',
       presetSaved: '已保存，立即生效',
@@ -182,7 +183,7 @@ window.__ModuleLoader__.load({
       permAccessAll: '所有人可执行（原生默认）',
       permAccessAdmins: '仅管理员与机器人所有者',
       permAdminsLabel: '管理员发送者 ID（每行一个）',
-      permAdminsHint: '支持用户 ID（ou_xxx、o9cq…@im.wechat）、平台:用户ID（weixin:o9cq…）或 botId|用户ID；聊天里发 /whoami 可查看发送者 ID。机器人所有者（Bots 页记录）自动视为管理员。',
+      permAdminsHint: '支持用户 ID（ou_xxx、o9cq…@im.wechat）、平台:用户ID（weixin:o9cq…）或 botId|用户ID；聊天里发 /whoami 可查看发送者 ID。机器人所有者（Bots 页记录）自动视为管理员。注意：管理员发送者 ID 同时决定谁使用 claw-admin 预设（shell、文件、子代理等管理工具），请只添加可信任的人。',
       permRulesLabel: '按命令覆盖（可选）',
       permRulesHint: '留空跟随上面的全局权限；也可按命令单独放宽或收紧。',
       permRuleFollow: '跟随全局',
@@ -218,6 +219,8 @@ window.__ModuleLoader__.load({
       sessionCleared: '已清除 {count} 个机器人会话，下一轮消息将使用新上下文。',
       sessionNothing: '没有可清除的会话。',
       sessionClearError: '清除会话失败：{message}',
+      sessionClearPartial: '已清除 {count} 个会话，但有 {failed} 个未能清除（可能已在别处更新或重置失败）',
+      sessionClearFailed: '有 {failed} 个会话未能清除（可能已在别处更新或重置失败）',
       sessionHint: '清除按钮只作用于当前机器人列表中的 dispatcher 会话（默认、管理员、普通用户各自独立），等同原生 /new；正在运行的回合会被取消。',
       sessionNoBots: '当前没有机器人。',
     }
@@ -242,8 +245,9 @@ window.__ModuleLoader__.load({
       presetNativeLabel: 'Bots page preset: {preset}',
       presetFollowNative: 'Follow Bots page ({preset})',
       presetFallbackPlaceholder: 'Preset id (empty follows Bots page)',
-      presetHint: 'Presets only choose an agent\'s capability composition; model route and reasoning effort still come from the Reasoning effort tab and the Bots page. In role sessions /new, /clear, /stop, /status and /compact only act on the sender\'s own role session; bots without role presets keep native dispatch and command behaviour.',
+      presetHint: 'Presets only choose an agent\'s capability composition; model route and reasoning effort still come from the Reasoning effort tab and the Bots page. In role sessions /new, /clear, /stop, /status and /compact only act on the sender\'s own role session; absent entries use the built-in claw-admin / claw-user, and only roles explicitly set to Follow Bots page keep native dispatch and command behaviour.',
       presetFallbackHint: 'When the preset roster is unavailable, type a preset id manually; empty follows the Bots page preset.',
+      presetNoDispatcher: 'This bot has no answering agent (dispatcher) on the Bots page yet, so role presets do not apply; choose an answering agent there first.',
       presetSave: 'Save agent presets',
       presetReset: 'Reset all to default',
       presetSaved: 'Saved; takes effect immediately',
@@ -288,7 +292,7 @@ window.__ModuleLoader__.load({
       permAccessAll: 'Everyone (native default)',
       permAccessAdmins: 'Admins and the bot owner only',
       permAdminsLabel: 'Admin sender IDs (one per line)',
-      permAdminsHint: 'Accepts a bare user id (ou_xxx, o9cq…@im.wechat), platform:userId (weixin:o9cq…), or botId|userId. Send /whoami in the chat to see your sender id. The bot owner recorded on the Bots page always counts as an admin.',
+      permAdminsHint: 'Accepts a bare user id (ou_xxx, o9cq…@im.wechat), platform:userId (weixin:o9cq…), or botId|userId. Send /whoami in the chat to see your sender id. The bot owner recorded on the Bots page always counts as an admin. Note: admin sender IDs also decide who gets the claw-admin preset (shell, files, subagents and other operator tools); only add people you trust.',
       permRulesLabel: 'Per-command overrides (optional)',
       permRulesHint: 'Empty follows the global access above; use an override to open or restrict one command.',
       permRuleFollow: 'Follow global',
@@ -324,6 +328,8 @@ window.__ModuleLoader__.load({
       sessionCleared: 'Cleared {count} bot session(s); the next message starts a new context.',
       sessionNothing: 'Nothing to clear.',
       sessionClearError: 'Clearing sessions failed: {message}',
+      sessionClearPartial: 'Cleared {count} session(s), but {failed} did not clear (changed elsewhere or reset failed)',
+      sessionClearFailed: '{failed} session(s) did not clear (changed elsewhere or reset failed)',
       sessionHint: 'Clear buttons only touch dispatcher sessions of the listed bots (native, admin and normal-user sessions are independent), equivalent to native /new; a running turn is cancelled.',
       sessionNoBots: 'No bots.',
     }
@@ -468,9 +474,12 @@ window.__ModuleLoader__.load({
     async function readPresets(remote) {
       const result = await withTimeout(remote.agentPresets.list(), 6000, 'agent preset roster did not answer')
       if (!result || result.ok !== true || !result.value || !Array.isArray(result.value.presets)) return null
-      return result.value.presets
+      const usable = result.value.presets
         .filter(row => row !== null && typeof row === 'object' && typeof row.id === 'string' && row.broken === undefined)
         .map(row => ({ id: row.id, name: typeof row.name === 'string' && row.name !== '' ? row.name : row.id }))
+      // An all-broken/empty roster is as unusable as an unreadable one: switch to text ids and say why, instead of
+      // presenting an empty select that hides the misconfiguration.
+      return usable.length === 0 ? null : usable
     }
 
     /** Source id of one bot, the key of its admission rule and of its `botEffort` override. */
@@ -1074,8 +1083,19 @@ window.__ModuleLoader__.load({
             : target.kind === 'bot' ? { sourceId: target.sourceId } : { sourceId: target.sourceId, role: target.role }
           const result = await clearBotSessions(payload)
           const count = Number.isFinite(result.count) ? result.count : 0
-          setSessionStatus('saved')
-          setSessionMessage(count > 0 ? t('sessionCleared', { count }) : t('sessionNothing'))
+          const results = Array.isArray(result.results) ? result.results : []
+          const failed = results.filter(entry => entry && entry.cleared !== true && entry.reason !== 'no-session')
+          if (failed.length > 0) {
+            const firstError = failed.find(entry => typeof entry.error === 'string' && entry.error !== '')?.error
+            const detail = firstError === undefined ? '' : `（${firstError}）`
+            setSessionStatus('failed')
+            setSessionMessage(count > 0
+              ? `${t('sessionClearPartial', { count, failed: failed.length })}${detail}`
+              : `${t('sessionClearFailed', { failed: failed.length })}${detail}`)
+          } else {
+            setSessionStatus('saved')
+            setSessionMessage(count > 0 ? t('sessionCleared', { count }) : t('sessionNothing'))
+          }
           setSessionsTick(tick => tick + 1)
         } catch (error) {
           setSessionStatus('failed')
@@ -1093,7 +1113,7 @@ window.__ModuleLoader__.load({
           : { label: t('sessionRoleNative'), className: 'claw-badge' }
 
       /** Render one session line inside a bot group: role badge, session details and its clear button. */
-      const renderSessionLine = (sourceId, session) => {
+      const renderSessionLine = (sourceId, botLabel, session) => {
         const role = typeof session.role === 'string' ? session.role : 'native'
         const badge = sessionRoleBadge(role)
         const statusText = session.status === 'running' ? t('sessionStatusRunning')
@@ -1117,6 +1137,7 @@ window.__ModuleLoader__.load({
           className: 'claw-btn claw-btn--danger claw-btn--sm',
           disabled: sessionCsrf,
           'data-claw-clear': `${sourceId}|${role}`,
+          'aria-label': `${t('sessionClearOne')} — ${botLabel} (${badge.label})`,
           onClick: () => { void clearSessions({ kind: 'session', sourceId, role }) },
         }, busyHere ? t('sessionClearing') : t('sessionClearOne')),
         )
@@ -1141,13 +1162,14 @@ window.__ModuleLoader__.load({
                   className: 'claw-btn claw-btn--ghost claw-btn--sm',
                   disabled: sessionCsrf,
                   'data-claw-clear': sourceId,
+                  'aria-label': `${t('sessionBotClear')} — ${label}`,
                   onClick: () => { void clearSessions({ kind: 'bot', sourceId }) },
                 }, busyBot ? t('sessionClearing') : t('sessionBotClear'))
               : null,
           ),
           sessions.length === 0
             ? h('p', { className: 'claw-row-hint' }, t('sessionNoSession'))
-            : sessions.map(session => renderSessionLine(sourceId, session)),
+            : sessions.map(session => renderSessionLine(sourceId, label, session)),
         )
       }
 
@@ -1205,7 +1227,7 @@ window.__ModuleLoader__.load({
       // Save both role maps in one mutation fused to the revision: empty maps are unset so returning every bot to
       // the built-in defaults leaves no empty-map override behind in the profile patch.
       const savePresets = async () => {
-        if (presetDisabled || botsState !== 'ready') return
+        if (presetDisabled || botsState !== 'ready' || presetsState === 'loading') return
         setPresetStatus('saving')
         setPresetMessage('')
         const admin = buildPresetMap('admin', bots)
@@ -1251,9 +1273,11 @@ window.__ModuleLoader__.load({
        * The text fallback uses the same value semantics: empty input stores `''` (follow native), any other string is
        * a preset id the Host validates when routing.
        */
-      const renderPresetControl = (role, bot, sourceId, nativePreset) => {
+      const renderPresetControl = (role, bot, sourceId, nativePreset, disabled = false) => {
         const controlId = `cc-${role}Preset-${sourceId}`
         const value = presetValueOf(role, sourceId)
+        const botLabel = bot.label || bot.id || sourceId
+        const controlLabel = `${t(role === 'admin' ? 'presetAdminLabel' : 'presetUserLabel')} — ${botLabel}`
         if (roster !== null) {
           const options = [{ id: '', name: t('presetFollowNative', { preset: nativePreset || '—' }) }]
           for (const entry of roster) options.push({ id: entry.id, name: entry.name || entry.id })
@@ -1262,7 +1286,8 @@ window.__ModuleLoader__.load({
             id: controlId,
             className: 'claw-select',
             value,
-            disabled: presetDisabled,
+            disabled: presetDisabled || disabled,
+            'aria-label': controlLabel,
             'data-claw-preset-role': role,
             'data-claw-preset-bot': sourceId,
             onChange: event => setPresetValue(role, sourceId, event.target.value),
@@ -1273,7 +1298,8 @@ window.__ModuleLoader__.load({
           className: 'claw-input claw-input--effort',
           type: 'text',
           value,
-          disabled: presetDisabled,
+          disabled: presetDisabled || disabled,
+          'aria-label': controlLabel,
           placeholder: t('presetFallbackPlaceholder'),
           'data-claw-preset-role': role,
           'data-claw-preset-bot': sourceId,
@@ -1286,6 +1312,7 @@ window.__ModuleLoader__.load({
         const sourceId = sourceIdOf(bot)
         const dispatch = bot.access && bot.access.dispatch ? bot.access.dispatch : undefined
         const nativePreset = dispatch && typeof dispatch.agentPreset === 'string' ? dispatch.agentPreset : ''
+        const hasDispatcher = nativePreset !== ''
         const adminOver = presetOverridden(state, 'admin', sourceId)
         const userOver = presetOverridden(state, 'user', sourceId)
         return h('div', { className: 'claw-row', key: sourceId, 'data-claw-bot': sourceId },
@@ -1295,6 +1322,7 @@ window.__ModuleLoader__.load({
               bot.platform ? h('span', { className: 'claw-badge' }, bot.platform) : null,
               h('span', { className: 'claw-route' }, t('presetNativeLabel', { preset: nativePreset || '—' })),
             ),
+            hasDispatcher ? null : h('p', { className: 'claw-row-hint' }, t('presetNoDispatcher')),
           ),
           h('div', { className: 'claw-role-controls' },
             h('div', { className: 'claw-role-field' },
@@ -1302,14 +1330,14 @@ window.__ModuleLoader__.load({
                 h('label', { htmlFor: `cc-adminPreset-${sourceId}` }, t('presetAdminLabel')),
                 adminOver ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
               ),
-              renderPresetControl('admin', bot, sourceId, nativePreset),
+              renderPresetControl('admin', bot, sourceId, nativePreset, !hasDispatcher),
             ),
             h('div', { className: 'claw-role-field' },
               h('div', { className: 'claw-role-field-head' },
                 h('label', { htmlFor: `cc-userPreset-${sourceId}` }, t('presetUserLabel')),
                 userOver ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
               ),
-              renderPresetControl('user', bot, sourceId, nativePreset),
+              renderPresetControl('user', bot, sourceId, nativePreset, !hasDispatcher),
             ),
           ),
         )
@@ -1454,13 +1482,13 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           className: 'claw-btn claw-btn--secondary claw-btn--sm',
-          disabled: botsState === 'loading',
+          disabled: botsState === 'loading' || presetsState === 'loading',
           onClick: () => setReloadTick(tick => tick + 1),
         }, t('presetRefresh')),
       ),
       h('div', { className: 'claw-rows' },
-        botsState === 'loading'
-          ? h('div', { className: 'claw-empty' }, t('effortLoading'))
+        botsState === 'loading' || presetsState === 'loading'
+          ? h('div', { className: 'claw-empty' }, t('presetLoading'))
           : botsState === 'unavailable'
             ? h('div', { className: 'claw-empty' }, t('presetUnavailable'))
             : botsState === 'error'
@@ -1474,7 +1502,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'claw-btn claw-btn--primary',
-            disabled: presetDisabled || botsState !== 'ready',
+            disabled: presetDisabled || botsState !== 'ready' || presetsState === 'loading',
             onClick: savePresets,
           }, presetBusy ? t('saving') : t('presetSave')),
           h('button', {
@@ -1486,7 +1514,7 @@ window.__ModuleLoader__.load({
           renderStatus(presetStatus, presetMessage, t('presetSaved')),
         ),
         h('p', { className: 'claw-foot-hint' }, t('presetHint')),
-        presetsState !== 'ready' ? h('p', { className: 'claw-foot-hint' }, t('presetFallbackHint')) : null,
+        presetsState !== 'ready' && presetsState !== 'loading' ? h('p', { className: 'claw-foot-hint' }, t('presetFallbackHint')) : null,
       ),
     )
 
@@ -1735,9 +1763,10 @@ window.__ModuleLoader__.load({
 
       const renderTab = (key) => {
         const active = tab === key
-        // Only the sessions tab carries a count (number of bots with an active dispatcher session); an override
-        // count on the effort tab would read like "two bots" and the rows already show override badges.
+        // Only the sessions tab carries a count (number of session records across bots: native + admin + user); an
+        // override count on the effort tab would read like "two bots" and the rows already show override badges.
         const count = key === 'sessions' && sessionsState === 'ready' && activeSessionCount > 0 ? activeSessionCount : null
+        const countLabel = count !== null ? `${t(TAB_LABELS[key])} (${count})` : undefined
         return h('button', {
           key,
           type: 'button',
@@ -1745,7 +1774,10 @@ window.__ModuleLoader__.load({
           id: `claw-tab-${key}`,
           className: 'claw-tab',
           'aria-selected': active ? 'true' : 'false',
-          'aria-controls': `claw-panel-${key}`,
+          // Only the active panel is rendered, so only its tab owns a live aria-controls IDREF; inactive tabs would
+          // otherwise point at nonexistent elements (invalid ARIA).
+          ...(active ? { 'aria-controls': `claw-panel-${key}` } : {}),
+          ...(countLabel === undefined ? {} : { 'aria-label': countLabel }),
           tabIndex: active ? 0 : -1,
           'data-claw-tab': key,
           onClick: () => setTab(key),
