@@ -2,6 +2,13 @@
  * Idle compaction of IM hosted sessions: the window restarts on activity, a busy agent is retried, small histories
  * and ordinary sessions are left alone, and disposing the plugin clears every timer.
  *
+ * Test design: the plugin is driven through real timers with tiny windows (tens of milliseconds) so the scheduling,
+ * activity reset, busy reschedule and volatile re-arm are the real code paths, not mocked clocks. The seam is the
+ * command runtime (`ctx.commands.execute`), which stands in for the preset-scoped `/compact` command: that command is
+ * reached on a live session separately (see docs/PLAN.md §12); here only its result shape matters. Hosted sessions
+ * are simulated by `im.sessions.of`, which is the exact predicate the plugin uses to decide whether to touch a
+ * session.
+ *
  * Run with `node --test tests/`.
  */
 
@@ -26,6 +33,8 @@ function setup({ hostedIds = ['sess-im'], pressure, compact } = {}) {
       return { commandId: 'c1', result: { kind: 'success', text: 'Compacted 3 history items (~1200 tokens).' } }
     }),
   }
+  // `tokenMeter` is read through `ctx.get` (a Host-level service the plugin resolves optionally); passing pressure
+  // through the factory keeps the small-history test independent of how the fake command runtime behaves.
   const ctx = {
     im,
     commands,
@@ -133,6 +142,8 @@ test('clears timers on dispose and exposes sane defaults', async () => {
 
 
 test('the row configuration exposes both fields as live (volatile) settings', () => {
+  // Config is the contract the settings page and the profile validation both rely on: fields must be volatile so a
+  // page save re-arms timers in place, and defaults must stay bounded.
   const value = Config({})
   assert.equal(typeof value.idleMs?.get, 'function', 'idleMs must be volatile so the page edits it live')
   assert.equal(typeof value.minTokens?.get, 'function', 'minTokens must be volatile')
@@ -144,6 +155,9 @@ test('the row configuration exposes both fields as live (volatile) settings', ()
 })
 
 test('a live configuration update re-arms the idle timers', async () => {
+  // Mirrors what the Host does on a volatile save: commit a new value behind the `.get()` reference and emit
+  // `loader/volatile-update`. The ten-minute initial value proves the first timer did not fire early; the short
+  // second value proves the existing timer was replaced rather than left at the old deadline.
   let idleMs = 10 * 60 * 1000
   const { ctx, calls, agents, emit } = setup()
   const dispose = apply(ctx, { idleMs: { get: () => idleMs }, minTokens: { get: () => 0 } })

@@ -2,6 +2,12 @@
  * The Weixin answer route and renderer: messages are claimed by a dispatcher session whose output publishes the final
  * answer, and a turn that already sent something publishes nothing twice.
  *
+ * Test design: the listener is a pure function of `ctx.im` events, so the fake host mirrors only the slice the module
+ * touches (`sessions`, `outputs`, `history`, `on`) and records every mutation. No dispatcher, agent or network is
+ * involved: the contract under test is the session record written on claim and the publish/skip decision at turn end.
+ * The grace-window edge is covered through the `im/stored` listener instead of sleeping, so the suite stays fast
+ * and deterministic; an integration that needs the real event order belongs in a live profile check.
+ *
  * Run with `node --test tests/`.
  */
 
@@ -20,7 +26,12 @@ const dispatch = {
   prompt: 'answer',
 }
 
-/** A fake host with the slice of `ctx.im` the module uses. */
+/**
+ * A fake host with the slice of `ctx.im` the module uses.
+ *
+ * `deliver` is recorded on the returned event rather than on the host so each test can assert exactly what one
+ * message delivered. `deliveredTo` is backed by a Set that tests flip to simulate a retried dispatch.
+ */
 function setup() {
   const listeners = { 'im/message': [], 'im/stored': [] }
   const records = new Map()

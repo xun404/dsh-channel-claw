@@ -3,6 +3,12 @@
  * enabled bot. This exercises configuration validation, class-plugin instantiation, bot registration and teardown —
  * the parts the unit tests above stub out.
  *
+ * Test design: this is the one test that runs a real Cordis context and the real Satori service, because class-plugin
+ * wiring, schema validation and fiber disposal cannot be proven against a fake context. Everything that could touch
+ * the network points at the in-process fake iLink server, and the long-poll window is shortened so the test only waits
+ * for one real poll before disposing the fiber. Teardown is asserted (zero bots) so a leak in `connect`/`disconnect`
+ * fails here rather than surfacing as a dangling loop in a profile.
+ *
  * Run with `node --test tests/`.
  */
 
@@ -44,7 +50,8 @@ test('mounts the bot through the IM core service and tears it down', async () =>
   assert.equal(bot.platform, 'weixin')
   assert.equal(typeof bot.modes.text.assemble, 'function')
 
-  // The long-poll loop is running: it asked the backend for updates.
+  // The long-poll loop is running: it asked the backend for updates. Polling the fake's request log avoids a fixed
+  // sleep; the deadline is generous only to keep a slow CI runner from flaking on startup scheduling.
   const polls = () => server.state.requests.filter(request => request.path === '/ilink/bot/getupdates').length
   const started = Date.now()
   while (polls() === 0) {

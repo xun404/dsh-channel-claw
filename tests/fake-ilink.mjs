@@ -1,6 +1,12 @@
 /**
  * Minimal fake of the Weixin iLink backend: the routes the adapter and the platform touch, plus an in-memory CDN.
  * Used by the offline test suite; it is not shipped with the bundle.
+ *
+ * Test design: the fake speaks the real wire shapes (JSON bodies, `ret`/`errcode`, encrypted CDN blobs) on an
+ * ephemeral localhost port instead of mocking `fetch`, so the adapter's HTTP encoding, header set, AES round-trip and
+ * error classification are exercised end-to-end. State is a plain object exposed as `server.state` so tests can queue
+ * inbound messages or inspect request paths without reaching into closures. Routes intentionally answer only what
+ * the adapter calls; an unexpected path fails loudly rather than returning an empty 200 that could mask a regression.
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
