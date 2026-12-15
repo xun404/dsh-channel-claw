@@ -34,7 +34,7 @@ dsh plugin --profile web add /path/to/dsh-channel/packages/dsh-channel-claw
 
 **微信机器人**：Bots → Add bot → 选 `weixin` → 填 Name → Show QR code → 微信扫码确认 → 在 Edit 里选回答 Agent（未选 Agent 时只收不答）→ 微信内发消息。详见 [docs/WEIXIN.md](docs/WEIXIN.md)。
 
-**Claw tools**：Plugins → Claw tools → `dsh-channel-claw` → configure，页面分四组：**压缩策略**（静默窗口分钟数 / 最小上下文压力 tokens）、**机器人模型（思考强度）**（按机器人选择模型声明的思考强度，留空跟随模型默认）、**命令与权限**（特权命令权限、管理员发送者 ID、按命令覆盖）、**机器人会话**（列出各机器人 dispatcher 会话，一键清除单个或全部会话，等同 `/new`，保留历史日志）。保存后立即生效（volatile，无需重启）；压缩对所有飞书/微信托管会话生效、不触碰普通 Web 会话；思考强度只作用于机器人 dispatcher 会话，原生 Bots 页保持原样。
+**Claw tools**：Plugins → Claw tools → `dsh-channel-claw` → configure，页面为页签式布局，四个页签：**思考强度**（按机器人选择模型声明的思考强度，留空跟随模型默认）、**机器人会话**（列出各机器人 dispatcher 会话，一键清除单个或全部会话，等同 `/new`，保留历史日志）、**命令与权限**（特权命令权限、管理员发送者 ID、按命令覆盖）、**空闲压缩**（静默窗口分钟数 / 最小上下文压力 tokens）。使用 Plugins 详情页整列宽度（960px），行式对齐标签与控件，窄屏自动单列、页签可换行，支持键盘左右/Home/End 切换；保存后立即生效（volatile，无需重启）；压缩对所有飞书/微信托管会话生效、不触碰普通 Web 会话；思考强度只作用于机器人 dispatcher 会话，原生 Bots 页保持原样。
 
 聊天内可用命令：`/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 `docs/DETAIL.md`。
 

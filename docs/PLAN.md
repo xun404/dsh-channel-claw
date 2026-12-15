@@ -434,6 +434,7 @@ ctx.effect(() => ctx.imConnector.registerPlatform({
   - **机器人会话一键清除**：Claw tools Host 插件通过认证的同源 Connection 路由（`GET/POST /api/claw-tools/sessions`）列出当前机器人的 dispatcher 会话（会话 ID、代数、在线/冷状态、绑定聊天数），配置页“机器人会话”分区支持按机器人或“一键清除全部”清除；清除调用原生 `ctx.im.sessions.reset`（等同 `/new`：取消运行中回合、销毁在线 Agent、代数 +1，下一条消息新上下文）；仅当前 connector 机器人可达，未知 source 404，带 `expectedGeneration` 防并发重复重置；旧会话日志保留在会话存储，不改动配置/凭据/准入。
   - 后续机器人相关工具与配置在此扩展。
 - **独立配置页**（取代 6.2 的“每通道配置页”设想，按“插件自己的配置页”落地）：`plugins.row.config`，key `@dsh-channel/dsh-channel-claw#dsh-channel-claw`，读取 Host 表单快照（`state`/`mutate`），支持保存/覆盖标记/恢复默认；`settings.configure({auto:false})` 关闭自动生成页。实测保存写入 profile 的 `cordis.patch.yml` 并即时生效，重置清除覆盖。
+- **配置页布局重做**：使用 Plugins 详情页整列宽度（`max-width: 960px`），改为 ARIA 页签（思考强度 / 机器人会话 / 命令与权限 / 空闲压缩），只渲染当前面板；每组为单卡片，行式排版（身份/说明在左、控件在右、底部保存/重置与状态行）；组件内 `<style>` + `.claw-*` 命名空间 + Theme 变量实现 hover/focus/disabled 与 760px 以下单列响应式；支持左右/Home/End 键盘切换；`data-claw-tab`/`data-claw-panel`/`data-claw-clear` 等属性用于稳定定位；同时更新 locale meta 描述以包含会话清除。
 - **仓库工程化**：GitHub 仓库 `xun404/dsh-channel-claw`（main）；加固 `.gitignore`；`scripts/check-secrets.mjs`（pre-commit + CI，路径与高置信特征扫描）；`scripts/audit-no-openclaw.mjs`（CI 禁止 OpenClaw import/依赖）；`.github/workflows/ci.yml`；`AGENTS.md`、精简版 `README.md` + `docs/WEIXIN.md`；内置官方 DSH 开发 skill（`.dsh/skills/dsh-doc`、`dsh-upgrade-plugin`，`scripts/sync-dsh-skills.mjs` 可刷新）；全部源码模块补充“为什么这样设计”的注释。
 
 ### 12.2 验证证据
@@ -447,6 +448,7 @@ ctx.effect(() => ctx.imConnector.registerPlatform({
 | 机器人会话一键清除实测（临时诊断机器人 + 无头 Chromium） | 诊断插件临时创建禁用状态测试机器人及 dispatcher 会话，`GET /api/claw-tools/sessions` 列出 3 个机器人；未登录访问返回 401，伪造 source 返回 404，坏 JSON 返回 400；配置页“Bot sessions”分区逐行显示会话与清除按钮，点击测试机器人的“Clear session”后其会话 ID 变化且代数 0→1、页面提示 `Cleared 1 bot session(s)`，该测试机器人随后删除、其 `im_sessions` 行已清理，微信机器人会话保持不变 |
 | 命令权限配置页实测（无头 Chromium） | 页面显示三组配置；将特权权限设为仅管理员、管理员名单填 owner 与 `weixin:test-admin`、`/compact` 覆盖为所有人后保存 → 三个权限字段显示覆盖徽标、`settings.describe` 的 `value/user` 与 profile patch 更新；点击“恢复默认权限”后权限字段回到 `all`/`[]`/`{}`、徽标消失、`botEffort: max` 保持不变 |
 | 配置页实测（无头 Chromium） | Plugins → Claw tools → configure：改 `2` 分钟/`9000` tokens 保存 → 页面显示已保存与覆盖徽标，`settings.describe` 的 `value/user` 与 profile patch 均更新；恢复默认后 `user` 清空、patch 覆盖移除 |
+| 配置页布局重做实测（无头 Chromium，英文/中文 locale） | 页面占满 960px 详情列，四个页签齐全（机器人会话页签显示在线会话数），英文与中文截图均无横向溢出；键盘左右/Home/End 可切换并聚焦页签；在空闲压缩输入 `31` 后切页签返回仍保留，保存→恢复默认后回到 `30` 且 profile patch 无残留；命令权限改“仅管理员 + test-admin + /compact 所有人”保存→恢复默认，patch 最终只剩 `botEffort`（两个机器人 max）；用 `data-claw-clear="<临时 source>"` 精确点击测试机器人的清除按钮，仅该会话 ID 变化（gen 0→1）且页面提示 `Cleared 1 bot session(s)`，两个真实机器人会话 ID 不变；700px 宽度下 `flex-direction: column`、页签换行、无横向滚动；浏览器无异常/报错 |
 | 思考强度配置页实测（无头 Chromium） | 页面从 Bots 页读到两个机器人（lark/weixin），按模型目录显示 Low/High/Max；把 Weixin 机器人设为 High 保存 → `settings.describe.user` 仅 `botEffort` 一项，profile patch 仅写 `botEffort`；清除后 `user` 为空、patch 覆盖移除、徽标消失 |
 | 命令与权限实测（真实 `ctx.waterfall('im/message')`，Weixin 真实 source/会话，假 sender 与回复采集） | 权限模式 `admins`+空名单时：陌生人 `/whoami` 显示“仅管理员与机器人所有者；你不是管理员”；`/help` 带“（需管理员）”标记；`/stop`、`/compact`、`/effort high` 均由 `claw-commands` 直接拒绝（未到达原生，证明前置顺序）；`/status` 由原生 `session-commands` 返回真实会话信息；`/effort` 查看显示 `max（已覆盖）` 与可用 `low / high / max`；机器人所有者（自动管理员）的 `/whoami` 为管理员、`/stop` 交原生返回“没有正在运行的会话。”；所有者 `/effort high` 使配置与在线 Agent 变为 `high`，`/effort max` 恢复 `max`（配置与 Agent 均确认） |
 | 思考强度真实生效（诊断插件打开 Weixin dispatcher 会话） | 打开会话 Agent 后 `agent.model.current()` = `{provider:'opencode-go', model:'deepseek-v4.1-flash', reasoningEffort:'high'}`；会话进行中把配置改为 `low` → 实时变为 `low`；恢复默认后回退为无显式 effort。会话日志确认 3 条 `model/selection`（high → low → 无 effort） |
@@ -458,6 +460,6 @@ ctx.effect(() => ctx.imConnector.registerPlatform({
 - 命令层通过真实 `ctx.waterfall('im/message')` 与真实 Weixin source/会话验证了前置顺序、拒绝、放行、`/whoami`、`/help`、`/effort`（含配置写入与在线 Agent 切换）与权限配置页；尚未由真实微信用户消息触发一次端到端聊天回复（可在微信里发 `/whoami`、`/help`、`/effort` 验证展示与投递）。诊断用的假消息键会在 `im_session_commands` 留下少量 `/status`、`/stop` 回执（按保留期自动清理）。
 - `/effort <level>` 写入配置经由 `ctx.configEditor.edit`，在真实 HTTP 请求上下文中验证成功；若在 HMR 事务内调用会报 “HMR transactions cannot be nested”，正常聊天消息路径不在该上下文中。
 - 会话清除验证期间，第一次无头浏览器脚本的选择器误命中外层容器，真实清除了 **lark 机器人**（`bot-e8da1cc76ecb`）的 dispatcher 会话：代数 0→1，新会话 ID `im-cd218f355bcef9500155548afe31d1ac`，旧会话日志 `im-3ff5bca358fb8912f85daf4edc597a62` 仍保留在 `$DSH_HOME/sessions/` 中；微信机器人会话（`im-62111644…`，代数 0）未受影响。旧 lark 上下文目前不在 IM 活跃记录里；如需恢复需停服后把 `im_sessions.json` 中该记录改回旧 sessionId/代数（未自动执行）。
-- “一键清除全部机器人会话”按钮的批量重置逻辑由单测覆盖（多机器人、无会话、并发变更、单点失败）；未在真实环境点击该按钮（会同时清除现有两个真实机器人的会话）。
+- “一键清除全部机器人会话”按钮的批量重置逻辑由单测覆盖（多机器人、无会话、并发变更、单点失败）；未在真实环境点击该按钮（会同时清除现有两个真实机器人的会话）。布局重做实测只清除了临时诊断机器人的会话，未触碰两个真实机器人；测试完成后临时机器人及其 `im_sessions` 行均已清理。
 - 飞书通道复用官方 `dsh-im-bundle`，未在本仓库内实现，也未做端到端验证。
 - group 聊天的出站引用与多 bot 并发仅按协议/官方 connector 行为推演与单测覆盖。

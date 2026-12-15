@@ -87,9 +87,21 @@ session store; bot configuration, credentials, access rules and chat bindings ar
 - The route sits inside the web connection's trust/authentication fence (owner peer only); without the `connection`
   service (non-web composition) the section reports that it cannot load the list.
 
+## Page layout
+
+The page fills the Plugins detail column (up to 960px) and is a real ARIA tablist with four tabs: **Reasoning effort**,
+**Bot sessions**, **Commands & permissions**, **Idle compaction**. Only the selected panel renders; every draft,
+status line and in-flight request lives in the page component, so switching tabs never loses unsaved edits. Each
+panel is one card with a description header, rows that align the bot/label/description on the left and the control on
+the right, and a footer with the Save/Reset actions and the result line. Below 760px rows collapse to one column and
+the tab bar wraps. Tabs support Left/Right/Home/End and expose stable `data-claw-tab`/`data-claw-panel` attributes;
+row and action attributes (`data-claw-bot`, `data-claw-session`, `data-claw-clear`) make UI checks target an exact bot
+or clear action. Styling is one component-owned `<style>` element with `.claw-*` classes and Theme CSS variables
+(light/dark themes), because the bundle loader has no CSS pipeline; no stylesheet or UI-primitive import is needed.
+
 ## Configuration
 
-Open **Plugins → Claw tools → dsh-channel-claw → configure**:
+Open **Plugins → Claw tools → dsh-channel-claw → configure**, then use the tabs:
 
 **Compaction policy**
 

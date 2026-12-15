@@ -73,7 +73,14 @@ and must not touch a live profile, credentials or the network.
   `form` prop (`state` + `mutate`) rather than importing client UI primitives (cross-plugin value imports are
   forbidden). `settings.configure({auto:false})` disables the generated settings page. Values persist through the
   profile's `cordis.patch.yml`. The row patch declares no `config` of its own so an override written by the settings
-  engine contains only fields with real overrides.
+  engine contains only fields with real overrides. The page uses the full Plugins detail column (max 960px) with an
+  ARIA tablist (Reasoning effort / Bot sessions / Commands & permissions / Idle compaction): only the active panel
+  renders, drafts live in the component so tab switches keep edits, and each panel is one card with left-aligned
+  identity/description, a right-aligned control and a save/reset footer. Styling is one component-owned `<style>`
+  element with `.claw-*` classes plus Theme CSS variables (the bundle loader has no CSS pipeline); keep selectors
+  namespaced and the layout responsive (rows collapse and tabs wrap under 760px). Stable `data-claw-tab`,
+  `data-claw-panel`, `data-claw-bot`, `data-claw-session` and `data-claw-clear` attributes exist so UI checks target
+  an exact tab/bot/action instead of matching text.
 - **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
   reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
   (verified on a real hosted session). Keep this path if you add other idle maintenance.
