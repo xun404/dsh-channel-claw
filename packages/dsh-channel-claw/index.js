@@ -54,9 +54,12 @@
  * Claw tools also gives IM dispatcher conversations a readable **sidebar title** (`./titles.js`): DSH's session-title
  * service only auto-titles `user/message` events whose source is `{kind:'user'}`, while IM deliveries are
  * `{kind:'im', form:'relay'}`, so Feishu/Weixin sessions (native and role) would otherwise stay "未命名". Claw tools
- * fills untitled connector dispatcher sessions with `<bot> · 管理员|普通用户` (native: bot label) through
- * `sessionTitle.rename`, never overwriting an existing title; cold untitled sessions are backfilled once through the
- * optional `sessionController` without opening already-titled sessions.
+ * fills connector dispatcher sessions with `<bot> · <uid>` (native) or `管理员|普通用户 · <uid> · <bot>` (role) as a
+ * `fallback`-sourced `session/title` event, so the uid refreshes when a shared role session gets a new speaker; a
+ * manual (`user`) or automatic (`provider`) title is never overwritten. The uid comes from the live `im/message`
+ * sender (recorded per chat by the frontmost command listener) and is applied on `agent/created`, on `session/event`
+ * `user/message` events, at mount, and by the one-time cold/orphan backfill (only untitled sessions are resolved;
+ * old logs are matched to their bot via the `<im-chat source>` envelope and to the sender via `<im-message from>`).
  *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
@@ -468,7 +471,12 @@ export function apply(ctx, config = {}) {
     unmountMessageListeners()
     // Role router first, command layer second: unshift order means the command layer ends up in front and runs first.
     roleListener = ctx.on('im/message', (event, next) => roles.handle(event, next), { prepend: true })
-    commandListener = ctx.on('im/message', (event, next) => clawCommands.handle(event, next), { prepend: true })
+    // The frontmost listener also records the live sender id for the session-title uid; observeMessage has no effect
+    // on routing and the command layer still sees every message first.
+    commandListener = ctx.on('im/message', (event, next) => {
+      try { titles.observeMessage(event) } catch {}
+      return clawCommands.handle(event, next)
+    }, { prepend: true })
   }
   mountMessageListeners()
   // The native `im-session-commands` plugin also prepends its listener. Loader entries mount concurrently and a
@@ -514,8 +522,12 @@ export function apply(ctx, config = {}) {
     () => { unmountMessageListeners() },
     nativeOrderListener,
     ...(typeof disposeRoleOutput === 'function' ? [disposeRoleOutput] : []),
-    // Any durable activity of a hosted session restarts its idle window: a user message, a turn, or a step.
+    // Any durable activity of a hosted session restarts its idle window: a user message, a turn, or a step. An IM
+    // user/message also refreshes the session-title uid (the live sender map is already populated by observeMessage).
     ctx.on('session/event', (session, event) => {
+      if (event.type === 'user/message') {
+        try { titles.observeSessionMessage(session, event) } catch {}
+      }
       if (event.type === 'user/message' || event.type === 'turn/start' || event.type === 'turn/end') {
         schedule(session.header.id)
       }
@@ -529,12 +541,12 @@ export function apply(ctx, config = {}) {
       clear(agent.session.id)
       appliedEfforts.delete(agent.session.id)
     }),
-    // Fill the sidebar title of a newly opened dispatcher agent (native or role) when its session has none yet.
-    // IM deliveries are `im/relay` messages, which the session-title service never auto-titles; an existing title
-    // (user rename / automatic) is preserved by titles.js. Errors never fail agent creation.
-    ctx.on('agent/created', ({ agent }) => {
+    // Fill/refresh the sidebar title of a newly opened dispatcher agent (native or role). IM deliveries are
+    // `im/relay` messages, which the session-title service never auto-titles; a manual/automatic title is preserved
+    // by titles.js and a fallback title gets the latest sender uid. Errors never fail agent creation.
+    ctx.on('agent/created', async ({ agent }) => {
       try {
-        titles.titleAgent(agent)
+        await titles.titleAgent(agent)
       } catch (error) {
         ctx.logger.warn(`dsh-channel-claw: session title hook failed for ${agent?.session?.id}: ${String(error)}`)
       }
@@ -593,7 +605,7 @@ export function apply(ctx, config = {}) {
             if (cancelled) return
             void (async () => {
               try {
-                const live = titles.titleLiveAgents()
+                const live = await titles.titleLiveAgents()
                 const backfilled = await titles.backfill(scope.get('sessionController'))
                 const changed = live.renamed + backfilled.renamed
                 const errors = live.errors + backfilled.errors
