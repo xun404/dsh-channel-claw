@@ -18,6 +18,7 @@
     "commands.js",
     "sessions.js",
     "titles.js",
+    "context.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

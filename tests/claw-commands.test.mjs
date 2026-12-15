@@ -32,6 +32,11 @@ function setup({
   nativeConfig,
   llm,
   sessions = {},
+  agents,
+  tokenMeter,
+  sessionStore,
+  roles,
+  contextWindow,
   botId = 'bot-1',
   owner,
 } = {}) {
@@ -57,13 +62,16 @@ function setup({
     imConnector: { get: id => (id === botId ? record : undefined) },
     configEditor,
     ...(llm === undefined ? {} : { llm }),
+    ...(tokenMeter === undefined ? {} : { tokenMeter }),
+    ...(sessionStore === undefined ? {} : { sessions: sessionStore }),
   }
   const ctx = {
     get(name) { return services[name] },
     im: { sessions: { get: key => sessions[key] } },
+    agents: { get: id => agents?.[id] },
     logger: { info() {}, warn: (...args) => warnings.push(args.join(' ')) },
   }
-  const handler = createClawCommands(ctx, config)
+  const handler = createClawCommands(ctx, config, { roles })
   return { handler, replies, edits, warnings, clawEntry, nativeEntry }
 }
 
@@ -142,7 +150,7 @@ test('/help lists the native built-ins, Claw commands and permission marks; /sta
   const result = await run(handler, help.event)
   assert.deepEqual(result.outcome, { kind: 'handled', by: CLAW_COMMAND_BY })
   const text = help.replies[0].content
-  for (const expected of ['/stop — 停止当前聊天中正在运行的会话（需管理员）', '/new — 重置会话，开始新的上下文（需管理员）', '/whoami — 查看发送者 ID', '/effort — 查看当前机器人的模型与思考强度', '/compact — 压缩当前会话历史', '/effort <级别> — 设置当前机器人的思考强度（需管理员）', '命令权限：仅管理员与机器人所有者']) {
+  for (const expected of ['/stop — 停止当前聊天中正在运行的会话（需管理员）', '/new — 重置会话，开始新的上下文（需管理员）', '/whoami — 查看发送者 ID', '/context — 查看上下文窗口用量', '/effort — 查看当前机器人的模型与思考强度', '/compact — 压缩当前会话历史', '/effort <级别> — 设置当前机器人的思考强度（需管理员）', '命令权限：仅管理员与机器人所有者']) {
     assert.ok(text.includes(expected), `help should include: ${expected}`)
   }
   // `/status` is native read-only: passes straight through even in admins mode.
@@ -310,4 +318,159 @@ test('a native read-only passthrough still works when Claw commands are mounted'
   const result = await run(handler, status.event)
   assert.equal(result.nextCalled, 1)
   assert.equal(status.replies.length, 0, 'our layer does not answer /status itself')
+})
+
+/** Fake token meter with provider pressure/window and a measured surface (`undefined` fields explicitly mean absent). */
+function fakeTokenMeter(options = {}) {
+  const { nodes = [], totalTokens = 1600, surfaceTokens = 1300, baselineKind = 'usage' } = options
+  const pressureTokens = 'pressureTokens' in options ? options.pressureTokens : 1600
+  const contextWindow = 'contextWindow' in options ? options.contextWindow : 128000
+  return {
+    contextPressure: () => ({
+      ...(pressureTokens === undefined ? {} : { pressureTokens }),
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+    }),
+    measure: () => ({
+      nodes,
+      totalTokens,
+      surfaceTokens,
+      baseline: { kind: baselineKind },
+    }),
+  }
+}
+
+const NATIVE_KEY = `im:dispatcher:${SOURCE_ID}`
+const ADMIN_KEY = `im:dispatcher:${SOURCE_ID}:admin`
+const HOME_BINDING = [{ chat: 'weixin:bot-1|user-1', home: true }]
+
+test('/context reports the native session context, window usage and compactable idle figure (read-only)', async () => {
+  const session = { id: 'sess-native', header: { id: 'sess-native' } }
+  const nodes = [{ seq: 1, tokens: 200 }, { seq: 2, tokens: 800 }, { seq: 3, tokens: 300 }]
+  const { handler } = setup({
+    config: { idleMs: 30 * 60 * 1000, minTokens: 8000, commandAccess: 'admins', commandAdmins: [] },
+    sessions: {
+      [NATIVE_KEY]: {
+        key: NATIVE_KEY,
+        sessionId: 'sess-native',
+        composition: { provider: DISPATCH.provider, model: DISPATCH.model, agentPreset: 'chat' },
+        bindings: HOME_BINDING,
+      },
+    },
+    agents: { 'sess-native': { session } },
+    tokenMeter: fakeTokenMeter({ nodes }),
+  })
+  const { event, replies } = makeEvent({ name: 'context', sender: 'user-1' })
+  const { outcome, nextCalled } = await run(handler, event)
+  assert.deepEqual(outcome, { kind: 'handled', by: CLAW_COMMAND_BY })
+  assert.equal(nextCalled, 0)
+  assert.equal(replies.length, 1)
+  assert.equal(replies[0].options.operationId, `${CLAW_COMMAND_BY}:reply:${event.message.key}`)
+  const text = replies[0].content
+  assert.match(text, /^会话：sess-native$/m)
+  assert.match(text, /^角色：默认 · 预设 chat$/m)
+  assert.match(text, /^模型：opencode-go\/deepseek-v4\.1-flash$/m)
+  assert.match(text, /^上下文：1,600 \/ 128,000 tokens（1\.3%，剩余 126,400）$/m)
+  assert.match(text, /^消息节点：3 条 · 1,300 tokens$/m)
+  assert.match(text, /^空闲压缩：可压缩 1,000 tokens，阈值 8,000 tokens，静默 30 分钟后触发（暂不触发）$/m)
+
+  const usage = makeEvent({ name: 'context', rawInput: ' extra' })
+  assert.equal((await run(handler, usage.event)).nextCalled, 0)
+  assert.equal(usage.replies.at(-1).content, '用法：/context')
+})
+
+test('/context follows the sender role session and keeps native-following senders on the native session', async () => {
+  let routed = true
+  const roles = {
+    describeRole: async () => ({
+      routed,
+      role: 'admin',
+      roleLabel: '管理员',
+      sourceId: SOURCE_ID,
+      key: routed ? ADMIN_KEY : NATIVE_KEY,
+      preset: routed ? 'claw-admin' : 'chat',
+      nativePreset: 'chat',
+    }),
+    nativeRouteFor: route => ({
+      ...route,
+      role: 'native',
+      roleLabel: '默认',
+      key: NATIVE_KEY,
+      routed: true,
+      unavailable: false,
+      preset: route.nativePreset,
+    }),
+    hasRoleSessionsForChat: async () => true,
+  }
+  const adminSession = { id: 'sess-admin', header: { id: 'sess-admin' } }
+  const nativeSession = { id: 'sess-native', header: { id: 'sess-native' } }
+  const { handler } = setup({
+    sessions: {
+      [ADMIN_KEY]: { key: ADMIN_KEY, sessionId: 'sess-admin', composition: { provider: DISPATCH.provider, model: DISPATCH.model, agentPreset: 'claw-admin' }, bindings: HOME_BINDING },
+      [NATIVE_KEY]: { key: NATIVE_KEY, sessionId: 'sess-native', composition: { provider: DISPATCH.provider, model: DISPATCH.model, agentPreset: 'chat' }, bindings: HOME_BINDING },
+    },
+    agents: {
+      'sess-admin': { session: adminSession },
+      'sess-native': { session: nativeSession },
+    },
+    tokenMeter: fakeTokenMeter({ nodes: [{ seq: 1, tokens: 900 }, { seq: 2, tokens: 400 }] }),
+    roles,
+  })
+
+  const adminEvent = makeEvent({ name: 'context' })
+  await run(handler, adminEvent.event)
+  assert.match(adminEvent.replies[0].content, /^会话：sess-admin$/m)
+  assert.match(adminEvent.replies[0].content, /^角色：管理员 · 预设 claw-admin$/m)
+
+  routed = false
+  const nativeEvent = makeEvent({ name: 'context' })
+  await run(handler, nativeEvent.event)
+  assert.match(nativeEvent.replies[0].content, /^会话：sess-native$/m)
+  assert.match(nativeEvent.replies[0].content, /^角色：默认 · 预设 chat$/m)
+})
+
+test('/context explains missing sessions, home-chat scoping and a missing token meter', async () => {
+  const missing = setup({})
+  const missingEvent = makeEvent({ name: 'context' })
+  await run(missing.handler, missingEvent.event)
+  assert.equal(missingEvent.replies[0].content, '当前还没有默认会话；发送一条消息后会自动创建。')
+
+  const otherChat = setup({
+    sessions: {
+      [NATIVE_KEY]: { key: NATIVE_KEY, sessionId: 'sess-native', composition: { provider: DISPATCH.provider, model: DISPATCH.model }, bindings: [{ chat: 'weixin:bot-1|other', home: true }] },
+    },
+  })
+  const otherEvent = makeEvent({ name: 'context' })
+  await run(otherChat.handler, otherEvent.event)
+  assert.equal(otherEvent.replies[0].content, '当前聊天还没有绑定默认会话。')
+
+  const notHome = setup({
+    sessions: {
+      [NATIVE_KEY]: { key: NATIVE_KEY, sessionId: 'sess-native', composition: { provider: DISPATCH.provider, model: DISPATCH.model }, bindings: [{ chat: 'weixin:bot-1|user-1', home: false }] },
+    },
+  })
+  const notHomeEvent = makeEvent({ name: 'context' })
+  await run(notHome.handler, notHomeEvent.event)
+  assert.equal(notHomeEvent.replies[0].content, '当前聊天不是默认会话的主会话；请在主会话查看 /context。')
+
+  const noMeter = setup({
+    sessions: {
+      [NATIVE_KEY]: { key: NATIVE_KEY, sessionId: 'sess-native', composition: { provider: DISPATCH.provider, model: DISPATCH.model, agentPreset: 'chat' }, bindings: HOME_BINDING },
+    },
+    agents: { 'sess-native': { session: { id: 'sess-native', header: { id: 'sess-native' } } } },
+  })
+  const noMeterEvent = makeEvent({ name: 'context' })
+  await run(noMeter.handler, noMeterEvent.event)
+  assert.match(noMeterEvent.replies[0].content, /^上下文：当前部署未提供 token meter，无法读取上下文用量。$/m)
+
+  // A cold session that is not live can still be read through the optional sessions store.
+  const cold = setup({
+    sessions: {
+      [NATIVE_KEY]: { key: NATIVE_KEY, sessionId: 'sess-cold', composition: { provider: DISPATCH.provider, model: DISPATCH.model }, bindings: HOME_BINDING },
+    },
+    sessionStore: { get: id => (id === 'sess-cold' ? { id: 'sess-cold', header: { id: 'sess-cold' } } : undefined) },
+    tokenMeter: fakeTokenMeter({ pressureTokens: undefined, contextWindow: undefined, nodes: [], totalTokens: 0, surfaceTokens: 0, baselineKind: 'none' }),
+  })
+  const coldEvent = makeEvent({ name: 'context' })
+  await run(cold.handler, coldEvent.event)
+  assert.match(coldEvent.replies[0].content, /^上下文：暂无用量记录（尚无模型请求）$/m)
 })

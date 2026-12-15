@@ -29,6 +29,12 @@ export function readString(field, fallback) {
   return typeof value === 'string' ? value : fallback
 }
 
+/** Read a finite numeric config field with a fallback (volatile reference or plain value). */
+export function readNumber(field, fallback) {
+  const value = readValue(field, fallback)
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
 /** Read a trimmed, non-empty string list. */
 export function readStringArray(field) {
   const value = readValue(field, [])

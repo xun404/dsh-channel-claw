@@ -23,10 +23,10 @@ const DISPATCH_COMPOSITION = {
  * `sessions` overrides the default hosted-session record per session id (for dispatcher-key/composition variants);
  * `llm` is returned by `ctx.get('llm')` and is where capability validation reads the advertised levels.
  */
-function setup({ hostedIds = ['sess-im'], pressure, measure, compact, sessions, llm, sessionTitle, imConnector } = {}) {
+function setup({ hostedIds = ['sess-im'], pressure, contextWindow, measure, compact, sessions, llm, sessionTitle, imConnector } = {}) {
   const listeners = new Map()
   const listenerOptions = []
-  const calls = { compact: [], created: [], disposed: [] }
+  const calls = { compact: [], created: [], disposed: [], commands: [], commandDisposed: 0 }
   const agents = new Map()
   const im = {
     sessions: {
@@ -42,6 +42,10 @@ function setup({ hostedIds = ['sess-im'], pressure, measure, compact, sessions, 
       calls.compact.push(agent.session.id)
       return { commandId: 'c1', result: { kind: 'success', text: 'Compacted 3 history items (~1200 tokens).' } }
     }),
+    register: (definition) => {
+      calls.commands.push(definition)
+      return () => { calls.commandDisposed += 1 }
+    },
   }
   // `tokenMeter` is read through `ctx.get` (a Host-level service the plugin resolves optionally); passing pressure
   // or surface nodes through the factory keeps the small-history tests independent of the fake command runtime.
@@ -55,10 +59,20 @@ function setup({ hostedIds = ['sess-im'], pressure, measure, compact, sessions, 
       list: () => [...agents.values()],
     },
     get(name) {
-      if (name === 'tokenMeter' && (pressure !== undefined || measure !== undefined)) {
+      if (name === 'tokenMeter' && (pressure !== undefined || contextWindow !== undefined || measure !== undefined)) {
         return {
-          ...(pressure === undefined ? {} : { contextPressure: () => ({ pressureTokens: pressure }) }),
-          ...(measure === undefined ? {} : { measure: () => ({ nodes: measure }) }),
+          contextPressure: () => ({
+            ...(pressure === undefined ? {} : { pressureTokens: pressure }),
+            ...(contextWindow === undefined ? {} : { contextWindow }),
+          }),
+          ...(measure === undefined ? {} : {
+            measure: () => ({
+              nodes: measure,
+              totalTokens: pressure ?? measure.reduce((sum, node) => sum + (Number(node.tokens) || 0), 0),
+              surfaceTokens: measure.reduce((sum, node) => sum + (Number(node.tokens) || 0), 0),
+              baseline: { kind: pressure === undefined ? 'estimated' : 'usage' },
+            }),
+          }),
         }
       }
       if (name === 'llm') return llm
@@ -591,4 +605,38 @@ test('the bundle patch declares both role presets with the intended capability s
   for (const forbidden of ['dsh-tool-plugin-manager', 'dsh-tool-plugin-market', 'dsh-tool-cordis', 'dsh-present', 'dsh-tool-document']) {
     assert.ok(!adminBlock.includes(forbidden), `claw-admin must not include ${forbidden}`)
   }
+})
+
+test('registers /context as a global agent command for Web/Desktop sessions and disposes it', async () => {
+  const { ctx, calls } = setup({
+    pressure: 1600,
+    contextWindow: 128000,
+    measure: [{ seq: 1, tokens: 200 }, { seq: 2, tokens: 800 }, { seq: 3, tokens: 300 }],
+  })
+  const dispose = apply(ctx, { idleMs: 60 * 60 * 1000, minTokens: 80_000 })
+  const definition = calls.commands.find(command => command.name === 'context')
+  assert.ok(definition, 'a context command is registered when the runtime exposes register()')
+  const agent = {
+    session: { id: 'web-session', header: { id: 'web-session' } },
+    model: { current: () => ({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }) },
+  }
+  const result = await definition.handler({ agent, rawInput: '' })
+  assert.equal(result.kind, 'success')
+  assert.match(result.text, /^会话：web-session$/m)
+  assert.match(result.text, /^模型：opencode-go\/deepseek-v4\.1-flash$/m)
+  assert.match(result.text, /^上下文：1,600 \/ 128,000 tokens（1\.3%，剩余 126,400）$/m)
+  assert.match(result.text, /^消息节点：3 条 · 1,300 tokens$/m)
+  assert.ok(!result.text.includes('空闲压缩'), 'Web /context does not show the IM-only idle-watcher line')
+  assert.deepEqual(await definition.handler({ agent, rawInput: ' foo' }), { kind: 'error', text: '用法：/context' })
+  assert.deepEqual(await definition.handler({ agent: {}, rawInput: '' }), { kind: 'error', text: '当前会话不可用。' })
+  // A session without a live model selection falls back to the request header.
+  const fromHeader = await definition.handler({
+    agent: {
+      session: { id: 'web-session', requestHeader: () => ({ config: { provider: 'p', model: 'm' } }) },
+    },
+    rawInput: '',
+  })
+  assert.match(fromHeader.text, /^模型：p\/m$/m)
+  dispose()
+  assert.equal(calls.commandDisposed, 1)
 })

@@ -26,16 +26,13 @@
 
 import z from '@deepseek-ai/schemastery'
 import { createClawCommands } from './commands.js'
-import { createClawIdentity } from './identity.js'
+import { compactableHistoryTokens, DEFAULT_IDLE_MS, DEFAULT_MIN_TOKENS, formatContextReport } from './context.js'
+import { createClawIdentity, readNumber } from './identity.js'
 import { createClawRoleOutput, createClawRoles, ROLE_PROMPT_SECTION, roleSessionInfo } from './roles.js'
 import { SESSIONS_PATH, createClawSessionRoutes } from './sessions.js'
 import { createClawTitles } from './titles.js'
 
-/** Default idle window: 30 minutes without any message. */
-export const DEFAULT_IDLE_MS = 30 * 60 * 1000
-
-/** Default context-pressure floor below which an idle session is not compacted. */
-export const DEFAULT_MIN_TOKENS = 8_000
+export { DEFAULT_IDLE_MS, DEFAULT_MIN_TOKENS } from './context.js'
 
 /** Plugin name. */
 export const name = 'dsh-channel-claw'
@@ -106,12 +103,6 @@ export const Config = z.object({
     .description('按命令覆盖权限：{ 命令名: all | admins }，未列出的跟随全局模式'),
 }).description('Claw tools 设置')
 
-/** Read one configuration field that may be a live reference. */
-function readNumber(field, fallback) {
-  const value = field !== null && typeof field === 'object' && typeof field.get === 'function' ? field.get() : field
-  return Number.isFinite(value) && value >= 0 ? value : fallback
-}
-
 /** Current privileged-command mode for the startup log (`all` unless configured to `admins`). */
 function readCommandAccess(config) {
   const value = config.commandAccess !== null && typeof config.commandAccess === 'object' && typeof config.commandAccess.get === 'function'
@@ -129,7 +120,7 @@ function readCommandAccess(config) {
  */
 export function apply(ctx, config = {}) {
   const idleMsOf = () => Math.max(1, readNumber(config.idleMs, DEFAULT_IDLE_MS))
-  const minTokensOf = () => readNumber(config.minTokens, DEFAULT_MIN_TOKENS)
+  const minTokensOf = () => Math.max(0, readNumber(config.minTokens, DEFAULT_MIN_TOKENS))
 
   // ---------------------------------------------------------------------------------------------------------------
   // Bot model reasoning effort (additive: the native IM host never sets one)
@@ -330,45 +321,28 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** Context pressure of one live agent, when the deployment measures it. */
+  /** Optional token meter service, or undefined when the deployment has none. */
+  const tokenMeterOf = () => {
+    try {
+      return ctx.get('tokenMeter')
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Provider-reported context pressure of one live agent, used only when surface measurement is unavailable. */
   const pressureOf = (agent) => {
     try {
-      const tokenMeter = ctx.get('tokenMeter')
-      if (!tokenMeter) return undefined
+      const tokenMeter = tokenMeterOf()
+      if (!tokenMeter || typeof tokenMeter.contextPressure !== 'function') return undefined
       return tokenMeter.contextPressure(agent.session).pressureTokens
     } catch {
       return undefined
     }
   }
 
-  /**
-   * History tokens an idle `/compact` would actually shadow: the current surface minus a leading system prompt and
-   * the one retained tail node. Manual/idle compaction retains no token budget, so DSH selects every earlier surface
-   * node (region.ts `selectCompactableRange(..., 0)`); using that sum avoids summarising a tiny checkpoint/tail that
-   * can never shrink, while `contextPressure` (latest provider prompt size) includes the large fixed system/tools
-   * overhead and can stay above `minTokens` even when the compactable history is tiny. Returns undefined when the
-   * token meter or its `measure` API is unavailable, so the caller can fall back to the pressure check.
-   */
-  const compactableTokensOf = (agent) => {
-    try {
-      const tokenMeter = ctx.get('tokenMeter')
-      if (!tokenMeter || typeof tokenMeter.measure !== 'function') return undefined
-      const measurement = tokenMeter.measure(agent.session)
-      const nodes = Array.isArray(measurement?.nodes) ? measurement.nodes : []
-      if (nodes.length === 0) return 0
-      let first = 0
-      try {
-        if (agent.session.eventAt?.(nodes[0].seq)?.type === 'system/message') first = 1
-      } catch {
-        // Without event lookup, count from the first node; still a useful lower bound for the size gate.
-      }
-      let tokens = 0
-      for (let index = first; index < nodes.length - 1; index += 1) tokens += Number(nodes[index]?.tokens) || 0
-      return tokens
-    } catch {
-      return undefined
-    }
-  }
+  /** Compactable history tokens of one session (shared with `/context`), or undefined when unmeasurable. */
+  const compactableTokensOf = (agent) => compactableHistoryTokens(agent.session, tokenMeterOf())
 
   /** One idle window passed: compact when the agent is live, idle and worth it. */
   const fire = async (sessionId) => {
@@ -501,8 +475,48 @@ export function apply(ctx, config = {}) {
     ctx.logger.warn(`dsh-channel-claw: role answer renderer unavailable: ${String(error)}`)
   }
 
+  // Desktop/Web sessions get `/context` as an ordinary agent command; IM chats use the sender/role-aware handler in
+  // commands.js (the IM command listener runs before the global registry). Optional: a minimal host without a command
+  // registry keeps the IM path only.
+  let disposeContextCommand
+  try {
+    if (typeof ctx.commands?.register === 'function') {
+      disposeContextCommand = ctx.commands.register({
+        name: 'context',
+        description: 'Show context window usage',
+        handler: ({ agent, rawInput }) => {
+          if (typeof rawInput === 'string' && rawInput.trim() !== '') return { kind: 'error', text: '用法：/context' }
+          const session = agent?.session
+          if (session === undefined || session === null) return { kind: 'error', text: '当前会话不可用。' }
+          let model
+          try {
+            const selection = agent?.model?.current?.()
+            if (typeof selection?.provider === 'string' && typeof selection?.model === 'string') model = `${selection.provider}/${selection.model}`
+          } catch {
+            // Fall through to the request header.
+          }
+          if (model === undefined) {
+            try {
+              const config = session.requestHeader?.()?.config
+              if (typeof config?.provider === 'string' && typeof config?.model === 'string') model = `${config.provider}/${config.model}`
+            } catch {
+              // Model stays unknown.
+            }
+          }
+          let tokenMeter
+          try { tokenMeter = ctx.get('tokenMeter') } catch { tokenMeter = undefined }
+          return { kind: 'success', text: formatContextReport({ session, tokenMeter, model }) }
+        },
+      })
+      if (typeof disposeContextCommand !== 'function') disposeContextCommand = undefined
+    }
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-channel-claw: /context command unavailable: ${String(error)}`)
+  }
+
   const disposers = [
     () => { unmountMessageListeners() },
+    ...(typeof disposeContextCommand === 'function' ? [disposeContextCommand] : []),
     nativeOrderListener,
     ...(typeof disposeRoleOutput === 'function' ? [disposeRoleOutput] : []),
     // Any real activity of a hosted session restarts its idle window: a user message, a turn, or a step. An IM

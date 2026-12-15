@@ -6,9 +6,12 @@
  * (`allow`/`admins`), which is not editable from a settings page and has no per-command granularity. Claw tools adds
  * a prepended `im/message` listener (registered after the native one, therefore running before it) that:
  *
- * - **Completes the built-in command set** with two bot-facing commands:
+ * - **Completes the built-in command set** with three bot-facing commands:
  *   - `/whoami` — shows the sender id, chat key/type and bot identity, plus whether the sender counts as an admin.
  *     This is what a person needs to fill the admin list (or to debug why a command was denied).
+ *   - `/context` — read-only context window usage of the sender's session (role session when routed, otherwise the
+ *     native session), including the provider-reported prompt/window, estimated next-request pressure, surface node
+ *     count and the idle watcher's compactable-history figure.
  *   - `/effort` — shows the bot dispatcher's model, configured thinking level and the levels the model advertises;
  *     `/effort <level>` validates and persists a per-bot `botEffort` override through the profile configuration
  *     editor (the same store the Plugins page writes), and `/effort default` clears it. The change is volatile, so
@@ -16,7 +19,7 @@
  *   - `/help` is handled here as well so the new commands and the current permission marks appear in one list; the
  *     native help text has no extension point.
  * - **Enforces configurable permissions for privileged commands** (`/stop`, `/clear`, `/new`, `/compact` and
- *   `/effort <level>`). Read-only commands (`/help`, `/status`, `/whoami`, bare `/effort`) are always allowed, like
+ *   `/effort <level>`). Read-only commands (`/help`, `/status`, `/whoami`, `/context`, bare `/effort`) are always allowed, like
  *   the native plugin's rule for `/status` and `/help`. The policy is a default mode (`commandAccess`: `all` or
  *   `admins`), an admin sender list (`commandAdmins`) and optional per-command overrides (`commandRules`), all
  *   editable live on the Claw tools configuration page.
@@ -51,7 +54,8 @@
  * @module @dsh-channel/dsh-channel-claw/commands
  */
 
-import { createClawIdentity, errorText, readString, readStringMap } from './identity.js'
+import { DEFAULT_IDLE_MS, DEFAULT_MIN_TOKENS, formatContextReport } from './context.js'
+import { createClawIdentity, errorText, readNumber, readString, readStringMap } from './identity.js'
 
 /** Outcome attribution of replies produced by this layer. */
 export const CLAW_COMMAND_BY = 'claw-commands'
@@ -63,7 +67,7 @@ export const CLAW_ROW_ID = 'dsh-channel-claw'
 export const NATIVE_COMMANDS_ROW_ID = 'im-session-commands'
 
 /** Read-only commands that are always allowed (native parity: `/status` and `/help` are never restricted). */
-export const READ_ONLY_COMMANDS = new Set(['help', 'status', 'whoami'])
+export const READ_ONLY_COMMANDS = new Set(['help', 'status', 'whoami', 'context'])
 
 /** Native built-in command names (the ones the official plugin answers without passthrough config). */
 export const NATIVE_BUILTINS = new Set(['stop', 'clear', 'new', 'status', 'help'])
@@ -256,6 +260,7 @@ export function createClawCommands(ctx, config = {}, options = {}) {
       '',
       '信息查询（所有人可用）：',
       '/status — 查看会话 ID、模型、运行状态与最近活动',
+      '/context — 查看上下文窗口用量、消息节点与可压缩历史',
       '/whoami — 查看发送者 ID、聊天 ID、机器人信息、角色与命令权限',
       '/effort — 查看当前机器人的模型与思考强度',
       '/help — 显示本帮助',
@@ -275,9 +280,104 @@ export function createClawCommands(ctx, config = {}, options = {}) {
       `/effort <级别> — 设置当前机器人的思考强度${ruleNote('effort')}（/effort default 恢复模型默认）`,
       '',
       `命令权限：${access === 'admins' ? '仅管理员与机器人所有者' : '所有人可执行'}（可在 Plugins → Claw tools 配置）`,
-      '角色会话（启用角色预设时）：管理员与普通用户各自使用独立会话与 Agent 预设；/new、/clear、/stop、/status、/compact 只作用于发送者自己的会话（/new、/status、/compact 需在主会话；/stop 可在任一绑定聊天）。',
+      '角色会话（启用角色预设时）：管理员与普通用户各自使用独立会话与 Agent 预设；/new、/clear、/stop、/status、/context、/compact 只作用于发送者自己的会话（/new、/status、/context、/compact 需在主会话；/stop 可在任一绑定聊天）。',
     )
     return lines.join('\n')
+  }
+
+  /** Current idle window / compactable-history floor, read from the row config (volatile references or plain). */
+  const idleMsOf = () => Math.max(1, readNumber(config.idleMs, DEFAULT_IDLE_MS))
+  const minTokensOf = () => Math.max(0, readNumber(config.minTokens, DEFAULT_MIN_TOKENS))
+
+  /**
+   * Resolve which session `/context` reports for this sender/chat.
+   *
+   * Mirrors `/status` scoping: a role-routed sender sees their role session; a native-following sender sees the bot's
+   * native session; both must be bound to this chat and this chat must be the session's home. The returned record's
+   * roleLabel/preset come from the live route, and a missing record returns a user-facing explanation instead of
+   * waking a cold agent just to read metrics.
+   */
+  const contextTarget = async (event, bot) => {
+    let roleInfo
+    if (roles) {
+      try {
+        roleInfo = await roles.describeRole(event, bot)
+      } catch {
+        roleInfo = undefined
+      }
+    }
+    let route
+    if (roleInfo !== undefined) {
+      if (roleInfo.routed) route = roleInfo
+      else if (roles && typeof roles.nativeRouteFor === 'function') route = roles.nativeRouteFor(roleInfo)
+      else route = { ...roleInfo, role: 'native', roleLabel: '默认', key: `im:dispatcher:${roleInfo.sourceId}`, routed: true, unavailable: false, preset: roleInfo.nativePreset }
+    } else if (typeof bot?.sourceId === 'string' && bot.sourceId !== '') {
+      route = { role: 'native', roleLabel: '默认', key: `im:dispatcher:${bot.sourceId}`, preset: undefined }
+    } else {
+      return { error: '无法确定当前会话：缺少机器人信息。' }
+    }
+    const label = typeof route.roleLabel === 'string' && route.roleLabel !== '' ? route.roleLabel : '默认'
+    const chatKey = event?.message?.chat?.key
+    let record
+    try {
+      record = ctx.im.sessions.get(route.key)
+    } catch {
+      record = undefined
+    }
+    if (record === undefined) return { error: `当前还没有${label}会话；发送一条消息后会自动创建。` }
+    const bindings = Array.isArray(record.bindings) ? record.bindings : undefined
+    if (bindings !== undefined && !bindings.some(binding => binding?.chat === chatKey)) {
+      return { error: `当前聊天还没有绑定${label}会话。` }
+    }
+    if (bindings !== undefined && !bindings.some(binding => binding?.chat === chatKey && binding?.home === true)) {
+      return { error: `当前聊天不是${label}会话的主会话；请在主会话查看 /context。` }
+    }
+    return { route, record, label }
+  }
+
+  /** Build the `/context` reply from the resolved session and the shared context measurement. */
+  const contextText = async (event, bot) => {
+    const target = await contextTarget(event, bot)
+    if (target.error !== undefined) return target.error
+    const { route, record, label } = target
+    let session
+    try {
+      session = ctx.agents?.get?.(record.sessionId)?.session
+    } catch {
+      session = undefined
+    }
+    if (session === undefined) {
+      try {
+        session = ctx.get('sessions')?.get?.(record.sessionId)
+      } catch {
+        session = undefined
+      }
+    }
+    if (session === undefined) return `会话：${record.sessionId}\n会话当前未打开；发送一条消息后再查看 /context。`
+    const composition = record.composition ?? {}
+    const fallback = dispatchOf(event, bot)
+    const provider = typeof composition.provider === 'string' && composition.provider !== '' ? composition.provider : fallback?.provider
+    const model = typeof composition.model === 'string' && composition.model !== '' ? composition.model : fallback?.model
+    const modelText = typeof provider === 'string' && typeof model === 'string' && provider !== '' && model !== '' ? `${provider}/${model}` : undefined
+    const activePreset = composition.agentPreset
+    const preset = typeof activePreset === 'string' && activePreset !== ''
+      ? activePreset
+      : (typeof route.preset === 'string' && route.preset !== '' ? route.preset : undefined)
+    let tokenMeter
+    try {
+      tokenMeter = ctx.get('tokenMeter')
+    } catch {
+      tokenMeter = undefined
+    }
+    return formatContextReport({
+      session,
+      tokenMeter,
+      model: modelText,
+      roleLabel: label,
+      preset,
+      idleMs: idleMsOf(),
+      minTokens: minTokensOf(),
+    })
   }
 
   /**
@@ -431,6 +531,14 @@ export function createClawCommands(ctx, config = {}, options = {}) {
         return handled()
       }
       if (name === 'effort') return await handleEffort(event, rawInput, bot)
+      if (name === 'context') {
+        if (rawInput !== '') {
+          await reply(event, '用法：/context')
+          return handled()
+        }
+        await reply(event, await contextText(event, bot))
+        return handled()
+      }
 
       // Native read-only commands are always allowed (native parity). `/status` reports the sender's role session
       // when role presets route them; when the bot already has role sessions, a native-following sender is scoped to
