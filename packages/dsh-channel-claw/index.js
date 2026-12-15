@@ -12,6 +12,19 @@
  * Claw tools is a toolbox, not a single feature: future bot-facing tools/settings belong here as additional
  * capabilities and configuration-page sections (see `client.js`), sharing the same package, row and page.
  *
+ * Besides idle compaction, Claw tools carries the **bot model reasoning effort** setting: per-bot `botEffort` entries
+ * (keyed by IM source id, e.g. `im-connector:bot-…`) select a thinking level for a bot's dispatcher agent. This is an
+ * additive hook that leaves the official IM/Bots plugins untouched:
+ * - the native IM host opens its dispatcher agent with `{ provider, model }` and never sets an effort;
+ * - on `agent/created` (and, for already-live agents, on mount or a volatile config write) this plugin reads the
+ *   bot's dispatcher record from `ctx.im.sessions.of(sessionId)` (its key `im:dispatcher:<source id>` names the bot),
+ *   validates the effort against `ctx.llm.resolveModelInfo(provider, model)`, and appends a durable
+ *   `agent.model.select({ provider, model, reasoningEffort })` selection. Sessions are created/restored by the host,
+ *   so the hook must not fail them: every failure is caught and logged.
+ * - an unset/empty effort is the default and changes nothing; a route the user switched manually (current
+ *   provider/model differs from the dispatcher composition) is respected and skipped; clearing an effort reverts only
+ *   a selection this plugin recorded in the current process.
+ *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
  *   never touched.
@@ -44,13 +57,28 @@ export const name = 'dsh-channel-claw'
  */
 export const inject = ['im', 'agents', 'commands']
 
-/** Row configuration; both fields are editable live from the row's page in Plugins. */
+/**
+ * Row configuration.
+ *
+ * Every field is volatile: the Plugins page saves them live, the plugin reads the current reference through
+ * `.get()`, and `loader/volatile-update` lets it re-arm timers and re-apply bot efforts without a remount.
+ */
 export const Config = z.object({
   idleMs: z.natural().role('ms').min(1_000).default(DEFAULT_IDLE_MS).volatile()
     .description('无消息多久后压缩（毫秒）'),
   minTokens: z.natural().min(0).default(DEFAULT_MIN_TOKENS).volatile()
     .description('上下文压力低于该值时不压缩'),
-}).description('空闲压缩设置')
+  /**
+   * Per-bot reasoning effort overrides, keyed by the bot's IM source id (`im-connector:bot-<hex>`).
+   *
+   * A map instead of one global value because every bot can run a different provider/model with different levels,
+   * and one bot's choice must not leak into another. Absent/empty means the native behaviour (adapter default).
+   * Validation against the model's advertised levels happens in the host plugin, so a hand-written profile value
+   * that the model does not offer is skipped with a warning rather than breaking the bot's next model request.
+   */
+  botEffort: z.dict(z.string()).volatile().default({})
+    .description('按机器人（IM source id）设置的模型思考强度；未列出的机器人跟随模型默认'),
+}).description('Claw tools 设置')
 
 /** Read one configuration field that may be a live reference. */
 function readNumber(field, fallback) {
@@ -68,6 +96,182 @@ function readNumber(field, fallback) {
 export function apply(ctx, config = {}) {
   const idleMsOf = () => Math.max(1, readNumber(config.idleMs, DEFAULT_IDLE_MS))
   const minTokensOf = () => readNumber(config.minTokens, DEFAULT_MIN_TOKENS)
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Bot model reasoning effort (additive: the native IM host never sets one)
+
+  /** Prefix of a dispatcher session key; everything after it is the IM source id of the bot. */
+  const DISPATCHER_KEY_PREFIX = 'im:dispatcher:'
+
+  /** Read the per-bot effort map from the volatile reference (or a plain object in tests). */
+  const effortMap = () => {
+    const value = config.botEffort && typeof config.botEffort === 'object' && typeof config.botEffort.get === 'function'
+      ? config.botEffort.get()
+      : config.botEffort
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  }
+
+  /** The configured effort of one source id, trimmed; empty string means "follow the model default". */
+  const effortFor = (sourceId) => {
+    const raw = effortMap()[sourceId]
+    return typeof raw === 'string' ? raw.trim() : ''
+  }
+
+  /**
+   * Resolve the bot dispatcher behind one live session.
+   *
+   * Only `im:dispatcher:<source id>` sessions belong to a bot's answering agent; other hosted sessions (tasks,
+   * one-shots) are left alone. `composition` is the dispatcher's declared provider/model/cwd — the route the effort
+   * belongs to and the route a session must still be on before this plugin touches its selection.
+   */
+  const dispatcherOf = (sessionId) => {
+    let record
+    try {
+      record = ctx.im.sessions.of(sessionId)
+    } catch {
+      return undefined
+    }
+    const key = typeof record?.key === 'string' ? record.key : ''
+    if (!key.startsWith(DISPATCHER_KEY_PREFIX)) return undefined
+    const composition = record.composition ?? {}
+    if (typeof composition.provider !== 'string' || typeof composition.model !== 'string') return undefined
+    return {
+      sourceId: key.slice(DISPATCHER_KEY_PREFIX.length),
+      provider: composition.provider,
+      model: composition.model,
+    }
+  }
+
+  /**
+   * Efforts this plugin applied in this process, per session id.
+   *
+   * The map is what makes "reset to default" safe: clearing `botEffort` only reverts a recorded effort this plugin
+   * itself set (and only while the selection still matches it), never a level a person chose another way. It is
+   * intentionally process-local: after a restart an already-recorded effort stays in the session log until the user
+   * changes the model or the session is reset.
+   */
+  const appliedEfforts = new Map()
+
+  /** Cache of `provider/model -> { efforts }` or `{ error }`, cleared when the configuration changes. */
+  const effortCapabilities = new Map()
+
+  /**
+   * Validate one effort against the model's advertised levels.
+   *
+   * `agent.model.select` documents that callers own capability validation; selecting an unknown effort would be
+   * recorded into the session and only fail at request time, so the plugin checks `ctx.llm.resolveModelInfo` first
+   * and skips the effort with a warning when the model does not offer it. The `llm` service is resolved optionally
+   * so Claw tools still starts in a composition without it (the check then fails closed: no effort is applied).
+   */
+  const effortAllowed = async (provider, model, effort) => {
+    const key = `${provider}\u0000${model}`
+    let capabilities = effortCapabilities.get(key)
+    if (capabilities === undefined) {
+      try {
+        const llm = ctx.get('llm')
+        if (!llm || typeof llm.resolveModelInfo !== 'function') {
+          capabilities = { error: 'the llm service is not available' }
+        } else {
+          const info = await llm.resolveModelInfo(provider, model)
+          const efforts = Array.isArray(info?.reasoning?.efforts) ? info.reasoning.efforts.map(level => level?.id).filter(id => typeof id === 'string') : []
+          capabilities = { efforts }
+        }
+      } catch (error) {
+        capabilities = { error: error instanceof Error ? error.message : String(error) }
+      }
+      effortCapabilities.set(key, capabilities)
+    }
+    if (capabilities.error !== undefined) return { ok: false, available: [], error: capabilities.error }
+    return capabilities.efforts.includes(effort)
+      ? { ok: true, available: capabilities.efforts }
+      : { ok: false, available: capabilities.efforts }
+  }
+
+  /**
+   * Apply (or revert) the configured effort on one live dispatcher agent.
+   *
+   * Runs on `agent/created`, after this plugin mounts over live agents, and after a volatile configuration write.
+   * The order of checks is deliberate: cheap route/config checks first, capability validation only when an effort is
+   * actually configured, and every exit path leaves the selection as the user or the native host left it.
+   */
+  const applyBotEffort = async (agent) => {
+    const model = agent?.model
+    if (!model || typeof model.current !== 'function' || typeof model.select !== 'function') return
+    const sessionId = agent.session?.id
+    if (typeof sessionId !== 'string') return
+    const dispatcher = dispatcherOf(sessionId)
+    if (dispatcher === undefined) return
+
+    const desired = effortFor(dispatcher.sourceId)
+    const applied = appliedEfforts.get(sessionId)
+    const current = model.current()
+
+    // No effort configured for this bot. Only undo an effort this plugin set earlier in this process; anything else
+    // (adapter default, a person's manual /model choice) stays untouched.
+    if (desired === '') {
+      if (
+        applied !== undefined
+        && current !== undefined
+        && current.provider === applied.provider
+        && current.model === applied.model
+        && current.reasoningEffort === applied.effort
+      ) {
+        try {
+          model.select({ provider: current.provider, model: current.model })
+          appliedEfforts.delete(sessionId)
+          ctx.logger.info(`dsh-channel-claw: cleared reasoning effort on ${dispatcher.sourceId} (${sessionId})`)
+        } catch (error) {
+          ctx.logger.warn(`dsh-channel-claw: could not clear reasoning effort on ${sessionId}: ${String(error)}`)
+        }
+      }
+      return
+    }
+
+    if (current === undefined) return
+    // Respect an explicit route change: if the session is no longer on the dispatcher's declared provider/model,
+    // effort configured for that route does not apply.
+    if (current.provider !== dispatcher.provider || current.model !== dispatcher.model) {
+      if (applied !== undefined) appliedEfforts.delete(sessionId)
+      return
+    }
+
+    const allowed = await effortAllowed(dispatcher.provider, dispatcher.model, desired)
+    if (!allowed.ok) {
+      const reason = allowed.error !== undefined
+        ? allowed.error
+        : `available levels: ${allowed.available.length > 0 ? allowed.available.join(', ') : 'none'}`
+      ctx.logger.warn(`dsh-channel-claw: reasoning effort "${desired}" is not offered by ${dispatcher.provider}/${dispatcher.model} (${reason}); ${sessionId} left unchanged`)
+      return
+    }
+
+    // Already at the requested level: record ownership only when this plugin applied it before, so a manual choice
+    // that happens to equal the configured value is not later cleared by a config reset.
+    if (current.reasoningEffort === desired) {
+      if (applied !== undefined) {
+        appliedEfforts.set(sessionId, { provider: dispatcher.provider, model: dispatcher.model, effort: desired })
+      }
+      return
+    }
+
+    try {
+      model.select({ provider: current.provider, model: current.model, reasoningEffort: desired })
+      appliedEfforts.set(sessionId, { provider: dispatcher.provider, model: dispatcher.model, effort: desired })
+      ctx.logger.info(`dsh-channel-claw: set reasoning effort "${desired}" on ${dispatcher.sourceId} (${sessionId})`)
+    } catch (error) {
+      ctx.logger.warn(`dsh-channel-claw: could not set reasoning effort on ${sessionId}: ${String(error)}`)
+    }
+  }
+
+  /** Re-evaluate every live agent after a configuration change (capability cache is cleared by the caller). */
+  const refreshLiveEfforts = async () => {
+    for (const agent of ctx.agents.list()) {
+      try {
+        await applyBotEffort(agent)
+      } catch (error) {
+        ctx.logger.warn(`dsh-channel-claw: reasoning effort refresh failed for ${agent?.session?.id}: ${String(error)}`)
+      }
+    }
+  }
 
   /** Pending idle timers by session id. */
   const timers = new Map()
@@ -170,19 +374,43 @@ export function apply(ctx, config = {}) {
     // A disposed agent has no live context to compact; a later message opens a new one and schedules again.
     ctx.on('agent/disposed', ({ agent }) => {
       clear(agent.session.id)
+      appliedEfforts.delete(agent.session.id)
     }),
-    // A configuration page write commits volatile fields in place; re-arm the timers with the new window.
+    // Apply the bot's configured thinking level to a newly opened dispatcher agent before its first turn. The
+    // listener is serial and awaited by the agent registry, so `select` lands before any request is prepared; an
+    // error here must never fail agent creation (the native host owns creation), hence the catch.
+    ctx.on('agent/created', async ({ agent }) => {
+      try {
+        await applyBotEffort(agent)
+      } catch (error) {
+        ctx.logger.warn(`dsh-channel-claw: reasoning effort hook failed for ${agent?.session?.id}: ${String(error)}`)
+      }
+    }),
+    // A configuration page write commits volatile fields in place: re-arm the timers with the new window and
+    // re-evaluate bot efforts on live agents (clearing the capability cache so a model change re-validates).
     ctx.on('loader/volatile-update', (paths) => {
-      if (Array.isArray(paths) && paths.length > 0 && !paths.some(path => path[0] === 'idleMs' || path[0] === 'minTokens')) return
-      ctx.logger.info(`dsh-channel-claw: configuration updated (idle ${idleMsOf()} ms, min ${minTokensOf()} tokens)`)
-      rescheduleAll()
+      const changed = Array.isArray(paths) ? paths.map(path => path?.[0]) : []
+      const any = changed.length === 0
+      const timerChanged = any || changed.some(field => field === 'idleMs' || field === 'minTokens')
+      const effortChanged = any || changed.some(field => field === 'botEffort')
+      if (timerChanged) {
+        ctx.logger.info(`dsh-channel-claw: configuration updated (idle ${idleMsOf()} ms, min ${minTokensOf()} tokens)`)
+        rescheduleAll()
+      }
+      if (effortChanged) {
+        effortCapabilities.clear()
+        ctx.logger.info('dsh-channel-claw: bot reasoning effort configuration updated')
+        void refreshLiveEfforts()
+      }
     }),
   ]
 
-  // Sessions that were already live when this plugin mounted (a reload) start their window now.
+  // Sessions that were already live when this plugin mounted (a reload) start their window now, and their
+  // dispatcher agents pick up any configured effort (idempotent: an equal recorded selection is a no-op).
   for (const agent of ctx.agents.list()) {
     if (hosted(agent.session.id)) schedule(agent.session.id)
   }
+  void refreshLiveEfforts()
 
   // The row ships its own configuration page, so no schema-generated page applies to it.
   if (typeof ctx.inject === 'function') {

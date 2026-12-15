@@ -1,8 +1,6 @@
 - insert:
-    # Idle compaction of every hosted IM session (Feishu, Weixin, any connector bot). Configuration lives on the row's
-    # own page in Plugins; the defaults here apply until the page overrides them.
+    # Idle compaction of every hosted IM session (Feishu, Weixin, any connector bot) and per-bot model reasoning effort.
+    # Defaults come from the plugin's Config schema; a value edited on the row's Plugins page is written to the profile
+    # patch as an override, so this row deliberately declares no config of its own (nothing to copy into overrides).
     - id: dsh-channel-claw
       name: '@dsh-channel/dsh-channel-claw'
-      config:
-        idleMs: 1800000
-        minTokens: 8000

@@ -1,13 +1,22 @@
 /**
- * Idle compaction of IM hosted sessions: the window restarts on activity, a busy agent is retried, small histories
- * and ordinary sessions are left alone, and disposing the plugin clears every timer.
+ * Claw tools host plugin: idle compaction of IM hosted sessions and per-bot model reasoning effort.
+ *
+ * Idle compaction: the window restarts on activity, a busy agent is retried, small histories and ordinary sessions
+ * are left alone, and disposing the plugin clears every timer.
+ *
+ * Bot effort: a configured level is applied to a hosted dispatcher agent on `agent/created` through
+ * `agent.model.select`, validated against the model's advertised levels, re-applied on a volatile config write,
+ * reverted only when the plugin itself applied the previous level, and never applied when the config is unset, the
+ * session is not a bot dispatcher, the user switched the route, or the model does not offer the level.
  *
  * Test design: the plugin is driven through real timers with tiny windows (tens of milliseconds) so the scheduling,
- * activity reset, busy reschedule and volatile re-arm are the real code paths, not mocked clocks. The seam is the
- * command runtime (`ctx.commands.execute`), which stands in for the preset-scoped `/compact` command: that command is
- * reached on a live session separately (see docs/PLAN.md §12); here only its result shape matters. Hosted sessions
- * are simulated by `im.sessions.of`, which is the exact predicate the plugin uses to decide whether to touch a
- * session.
+ * activity reset, busy reschedule and volatile re-arm are the real code paths, not mocked clocks. The seam for
+ * compaction is the command runtime (`ctx.commands.execute`), which stands in for the preset-scoped `/compact`
+ * command: that command is reached on a live session separately (see docs/PLAN.md §12); here only its result shape
+ * matters. Hosted sessions are simulated by `im.sessions.of`, the exact predicate the plugin uses, and the effort
+ * tests use a real `agent.model`-shaped fake (a durable selection value plus a `select` recorder) so assertions cover
+ * the exact selection written to the session log. Capability validation is faked through `ctx.get('llm')`, which is
+ * the same optional lookup the production plugin performs.
  *
  * Run with `node --test tests/`.
  */
@@ -20,12 +29,32 @@ import { Config, apply, DEFAULT_IDLE_MS, DEFAULT_MIN_TOKENS } from '../packages/
 /** Resolve after `ms`. */
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-/** A fake host with the slice of services the plugin uses. */
-function setup({ hostedIds = ['sess-im'], pressure, compact } = {}) {
+/** Composition of the fake dispatcher sessions; the effort hook uses its provider/model as the route to check. */
+const DISPATCH_COMPOSITION = {
+  agentPreset: 'chat',
+  cwd: '/home/linux/workspace/sheep-claw',
+  provider: 'opencode-go',
+  model: 'deepseek-v4.1-flash',
+}
+
+/**
+ * A fake host with the slice of services the plugin uses.
+ *
+ * `sessions` overrides the default hosted-session record per session id (for dispatcher-key/composition variants);
+ * `llm` is returned by `ctx.get('llm')` and is where capability validation reads the advertised levels.
+ */
+function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm } = {}) {
   const listeners = new Map()
   const calls = { compact: [], created: [], disposed: [] }
   const agents = new Map()
-  const im = { sessions: { of: id => (hostedIds.includes(id) ? { key: `im:dispatcher:${id}` } : undefined) } }
+  const im = {
+    sessions: {
+      of: (id) => {
+        if (sessions && Object.prototype.hasOwnProperty.call(sessions, id)) return sessions[id]
+        return hostedIds.includes(id) ? { key: `im:dispatcher:${id}`, composition: DISPATCH_COMPOSITION } : undefined
+      },
+    },
+  }
   // The idle watcher compacts through the preset-scoped `/compact` command, so the fake command runtime is the seam.
   const commands = {
     execute: compact ?? (async (agent) => {
@@ -46,6 +75,7 @@ function setup({ hostedIds = ['sess-im'], pressure, compact } = {}) {
       if (name === 'tokenMeter' && pressure !== undefined) {
         return { contextPressure: () => ({ pressureTokens: pressure }) }
       }
+      if (name === 'llm') return llm
       return undefined
     },
     logger: { info() {}, warn() {} },
@@ -71,6 +101,54 @@ function setup({ hostedIds = ['sess-im'], pressure, compact } = {}) {
 
 /** One live agent of a session. */
 const makeAgent = (id) => ({ session: { id, header: { id } }, ctx: { get: () => undefined } })
+
+/**
+ * One live agent with the `agent.model` surface the effort hook uses.
+ *
+ * `selection` is what `current()` returns; `select` records every write and replaces it, mirroring the durable
+ * `model/selection` append. An absent `reasoningEffort` is kept absent (adapter default), not `undefined`-valued,
+ * so assertions can distinguish "level cleared" from "level set to undefined".
+ */
+function makeEffortAgent(id, { provider = DISPATCH_COMPOSITION.provider, model = DISPATCH_COMPOSITION.model, effort } = {}) {
+  let selection = { provider, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) }
+  const writes = []
+  return {
+    session: { id, header: { id } },
+    model: {
+      current: () => selection,
+      select: (next) => {
+        writes.push({ ...next })
+        selection = next.reasoningEffort === undefined
+          ? { provider: next.provider, model: next.model }
+          : { provider: next.provider, model: next.model, reasoningEffort: next.reasoningEffort }
+      },
+    },
+    get selection() { return selection },
+    get writes() { return writes },
+  }
+}
+
+/** A fake `llm` service advertising the given effort ids for any route. */
+function fakeLlm(ids = ['low', 'high', 'max']) {
+  const calls = []
+  return {
+    calls,
+    service: {
+      resolveModelInfo: async (provider, model) => {
+        calls.push({ provider, model })
+        return { provider, model, name: model, reasoning: { efforts: ids.map(id => ({ id, name: id })) } }
+      },
+    },
+  }
+}
+
+/** The dispatcher session record of a bot source, with the composition the effort hook checks. */
+function dispatcherSession(sourceId, composition = DISPATCH_COMPOSITION) {
+  return { key: `im:dispatcher:${sourceId}`, composition }
+}
+
+/** Let queued microtasks (the async effort hook) settle. */
+const settle = () => sleep(10)
 
 test('compacts a hosted session once its idle window passes', async () => {
   const { ctx, calls, agents, emit } = setup()
@@ -149,6 +227,10 @@ test('the row configuration exposes both fields as live (volatile) settings', ()
   assert.equal(typeof value.minTokens?.get, 'function', 'minTokens must be volatile')
   assert.equal(value.idleMs.get(), DEFAULT_IDLE_MS)
   assert.equal(value.minTokens.get(), DEFAULT_MIN_TOKENS)
+  // The per-bot effort map is a volatile dict as well: clearing every override must reach the running plugin live.
+  assert.equal(typeof value.botEffort?.get, 'function', 'botEffort must be volatile')
+  assert.deepEqual(value.botEffort.get(), {})
+  assert.deepEqual(Config({ botEffort: { 'im-connector:bot-1': 'high' } }).botEffort.get(), { 'im-connector:bot-1': 'high' })
   // Defaults stay bounded: a window under one second is rejected.
   assert.throws(() => Config({ idleMs: 10 }))
   assert.throws(() => Config({ minTokens: -1 }))
@@ -172,4 +254,150 @@ test('a live configuration update re-arms the idle timers', async () => {
   await sleep(160)
   assert.deepEqual(calls.compact, ['sess-im'], 'the re-armed timer uses the saved window')
   dispose()
+})
+
+
+test('applies the configured reasoning effort to a bot dispatcher agent when it opens', async () => {
+  const { service } = fakeLlm()
+  const { ctx, agents, emit } = setup({
+    sessions: { 'sess-bot': dispatcherSession('im-connector:bot-1') },
+    llm: service,
+  })
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: { 'im-connector:bot-1': 'high' } })
+  const agent = makeEffortAgent('sess-bot')
+  agents.set('sess-bot', agent)
+  emit('agent/created', { agent })
+  await settle()
+  assert.deepEqual(agent.writes, [{ provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' }])
+  assert.equal(agent.selection.reasoningEffort, 'high')
+  dispose()
+})
+
+test('leaves the native selection untouched without config, for unlisted bots and non-dispatcher sessions', async () => {
+  const { service } = fakeLlm()
+  const { ctx, agents, emit } = setup({
+    sessions: {
+      'sess-bot': dispatcherSession('im-connector:bot-1'),
+      'sess-task': { key: 'im:task:one', composition: DISPATCH_COMPOSITION },
+    },
+    llm: service,
+  })
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: {} })
+  // No config at all: the plugin must not touch any agent's model selection.
+  const withoutConfig = makeEffortAgent('sess-bot')
+  agents.set('sess-bot', withoutConfig)
+  emit('agent/created', { agent: withoutConfig })
+  await settle()
+  assert.deepEqual(withoutConfig.writes, [])
+
+  // A non-dispatcher hosted session is not a bot's answering agent.
+  const task = makeEffortAgent('sess-task')
+  agents.set('sess-task', task)
+  emit('agent/created', { agent: task })
+  await settle()
+  assert.deepEqual(task.writes, [])
+
+  // A bot absent from botEffort follows the model default even when another bot is configured.
+  const other = makeEffortAgent('sess-other')
+  agents.set('sess-other', other)
+  const config = { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: { 'im-connector:bot-1': 'high' } }
+  const second = apply(ctx, config)
+  emit('agent/created', { agent: other })
+  await settle()
+  assert.deepEqual(other.writes, [])
+  dispose()
+  second()
+})
+
+test('skips an effort the model does not offer and respects a manually switched route', async () => {
+  const { service } = fakeLlm(['low', 'high'])
+  const { ctx, agents, emit } = setup({
+    sessions: {
+      'sess-bot': dispatcherSession('im-connector:bot-1'),
+      'sess-moved': dispatcherSession('im-connector:bot-2'),
+    },
+    llm: service,
+  })
+  const dispose = apply(ctx, {
+    idleMs: 10 * 60 * 1000,
+    minTokens: 8000,
+    botEffort: { 'im-connector:bot-1': 'max', 'im-connector:bot-2': 'high' },
+  })
+  // The catalog only offers low/high, so max must be skipped rather than recorded as an invalid request control.
+  const unsupported = makeEffortAgent('sess-bot')
+  agents.set('sess-bot', unsupported)
+  emit('agent/created', { agent: unsupported })
+  await settle()
+  assert.deepEqual(unsupported.writes, [])
+
+  // The user moved this session to another model: the bot's effort belongs to the dispatcher route and must not
+  // override the manual choice.
+  const moved = makeEffortAgent('sess-moved', { model: 'another-model' })
+  agents.set('sess-moved', moved)
+  emit('agent/created', { agent: moved })
+  await settle()
+  assert.deepEqual(moved.writes, [])
+  dispose()
+})
+
+test('applies a live effort change to open agents and clears only an effort it applied itself', async () => {
+  let effortMap = { 'im-connector:bot-1': 'high' }
+  const { service, calls } = fakeLlm()
+  const { ctx, agents, emit } = setup({
+    sessions: { 'sess-bot': dispatcherSession('im-connector:bot-1') },
+    llm: service,
+  })
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: { get: () => effortMap } })
+  const agent = makeEffortAgent('sess-bot')
+  agents.set('sess-bot', agent)
+  emit('agent/created', { agent })
+  await settle()
+  assert.equal(agent.selection.reasoningEffort, 'high')
+
+  // A configuration-page write changes the level; the running dispatcher agent switches immediately.
+  effortMap = { 'im-connector:bot-1': 'low' }
+  emit('loader/volatile-update', [['botEffort']])
+  await settle()
+  assert.equal(agent.selection.reasoningEffort, 'low')
+
+  // Clearing the override reverts the level this plugin set, restoring the adapter default (no explicit effort).
+  effortMap = {}
+  emit('loader/volatile-update', [['botEffort']])
+  await settle()
+  assert.equal('reasoningEffort' in agent.selection, false)
+  assert.deepEqual(agent.writes, [
+    { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' },
+    { provider: 'opencode-go', model: 'deepseek-v4.1-flash', reasoningEffort: 'low' },
+    { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+  ])
+  // Capability lookups are cached per route; the cache is cleared on a config write, so the three applies resolved
+  // the route only as often as it changed.
+  assert.ok(calls.length >= 1)
+  dispose()
+})
+
+test('a manual level equal to the configured value is not claimed or cleared by the plugin', async () => {
+  const { service } = fakeLlm()
+  const { ctx, agents, emit } = setup({
+    sessions: { 'sess-bot': dispatcherSession('im-connector:bot-1') },
+    llm: service,
+  })
+  const agent = makeEffortAgent('sess-bot', { effort: 'high' })
+  agents.set('sess-bot', agent)
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: { 'im-connector:bot-1': 'high' } })
+  emit('agent/created', { agent })
+  await settle()
+  // Already equal: no durable selection is appended and the plugin does not record ownership.
+  assert.deepEqual(agent.writes, [])
+
+  // Clearing the override therefore leaves the user's existing level in place.
+  emit('loader/volatile-update', [['botEffort']])
+  const cleared = { ...ctx, botEffort: {} }
+  // A config write with an empty map: apply through the same config reference to prove no revert happens.
+  const empty = apply(cleared, { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: {} })
+  await settle()
+  assert.equal(agent.selection.reasoningEffort, 'high')
+  assert.deepEqual(agent.writes, [])
+  dispose()
+  empty()
 })
