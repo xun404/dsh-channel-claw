@@ -34,6 +34,12 @@
  * Allowed native commands are forwarded with `next()`, so the native plugin keeps owning execution and receipts;
  * disabling Claw tools restores native-only behaviour.
  *
+ * Finally, Claw tools exposes a **one-click bot-session clear** surface (`./sessions.js`): an authenticated same-origin
+ * Connection fetch route (`GET/POST /api/claw-tools/sessions`) lists each connector bot with its dispatcher session
+ * and clears one bot or all bots through the native `ctx.im.sessions.reset` (the same operation as `/new`). Only
+ * dispatcher sessions of current connector bots are reachable; message logs, bot configuration and credentials are
+ * untouched, and the old session log stays in the session store.
+ *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
  *   never touched.
@@ -50,6 +56,7 @@
 
 import z from '@deepseek-ai/schemastery'
 import { createClawCommands } from './commands.js'
+import { SESSIONS_PATH, createClawSessionRoutes } from './sessions.js'
 
 /** Default idle window: 30 minutes without any message. */
 export const DEFAULT_IDLE_MS = 30 * 60 * 1000
@@ -470,6 +477,21 @@ export function apply(ctx, config = {}) {
       })
     } catch {
       // A composition without Settings keeps the plugin fully functional.
+    }
+    // Bot-session maintenance API for the configuration page: optional Connection service, authenticated same-origin
+    // fetch route (GET list / POST clear). Without a web connection there is simply no HTTP surface.
+    try {
+      ctx.inject(['connection'], (scope) => {
+        const routes = createClawSessionRoutes(scope)
+        scope.effect(() => scope.connection.fetch.register({
+          path: SESSIONS_PATH,
+          methods: ['GET', 'POST'],
+          requestBody: 'buffered',
+          fetch: request => routes.fetch(request),
+        }), 'dsh-channel-claw: bot session routes')
+      })
+    } catch {
+      // A composition without Connection keeps the plugin fully functional.
     }
   }
 

@@ -14,6 +14,7 @@
   "files": [
     "index.js",
     "commands.js",
+    "sessions.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
