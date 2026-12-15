@@ -1,23 +1,61 @@
 /**
  * Client half of dsh-channel-claw: the row's own configuration page on the Plugins page.
  *
- * The page is registered under `plugins.row.config` keyed `@dsh-channel/dsh-channel-claw#dsh-channel-claw`, so the
- * Plugins page gives the row a configure control and renders this component, headed by the row's title and
- * description. The Host passes the row's configuration form as `form`: accepted values, the revision, writability and
- * the ordered `mutate` call. Both fields are volatile on the Host, so saving re-arms the running watcher live instead
- * of remounting the plugin.
+ * ## Why this file exists, and why it looks like this
+ *
+ * Claw tools ships its own configuration page instead of relying on the Settings-generated form. The Plugins page
+ * owns the row's page chrome (title, icon, breadcrumb), the accepted configuration values and the ordered write call,
+ * and hands them to a `plugins.row.config` entry as the `form` prop:
+ *
+ *     form.state  — { status, value, base, user, revision, writable }: the Host's accepted values, the user override
+ *                   layer (presence marks an override), and the revision that fences the next write.
+ *     form.mutate — atomically apply path ops against that revision and resolve `true` only when the Host accepted.
+ *
+ * That contract is deliberate: the page never imports `@deepseek-ai/dsh-client-ui-settings` (cross-plugin value
+ * imports are forbidden and would couple the bundle to one UI build), never talks to the settings RPC itself, and
+ * therefore keeps working when the Host's form moves to another client package. It also means the page cannot drift
+ * from the form validation the Host performs on write.
+ *
+ * ## Why both settings are edited live
+ *
+ * The Host plugin declares `idleMs` and `minTokens` as volatile. A volatile write commits the new values into the
+ * running plugin and emits `loader/volatile-update`; the plugin re-arms its timers, so saving here takes effect on the
+ * next idle window without remounting the plugin and without dropping the timers of other sessions. The copy under the
+ * Save button says so; keep that promise true if the Host fields ever stop being volatile.
+ *
+ * ## Units and drafts
+ *
+ * The Host stores `idleMs` in milliseconds while a person thinks in minutes. The page converts at the boundary
+ * (minutes × 60000 on save, ms / 60000 on load) and validates the integer range itself so a bad value is caught before
+ * a round trip. Inputs hold strings because React's controlled number inputs otherwise swallow partial input
+ * ("1" → backspace → ""). The draft resets whenever the accepted revision changes, including after a save, reset or
+ * an external write: the form always shows what the Host actually accepted, never a stale edit.
+ *
+ * ## Styling and localisation
+ *
+ * Styles use the documented Theme CSS variables (`--dsw-alias-*`) so light/dark themes apply without a stylesheet
+ * import; values are inline style objects because the module loader gives this bundle no CSS pipeline. Both
+ * dictionaries are registered under the `channelClaw` locale namespace; `props.t` comes from the slot's `locale`
+ * option and falls back to the built-in Chinese dictionary if a deployment runs without a locale service.
  */
 window.__ModuleLoader__.load({
   id: '@dsh-channel/dsh-channel-claw',
   factory(require) {
+    // Only `react` is imported: the client module loader resolves it from the page's shared module table, which is
+    // also why `require` is used here instead of ESM imports.
     const React = require('react')
     const h = React.createElement
 
+    /** Slot locale namespace; must match the `locale: NS` registration option. */
     const NS = 'channelClaw'
+    /** Defaults mirror the Host plugin's Config defaults so the page renders sensibly before the form arrives. */
     const DEFAULT_IDLE_MS = 30 * 60 * 1000
     const DEFAULT_MIN_TOKENS = 8000
+    /** Matches the Host schema's 7-day sanity bound; minutes rather than ms because the field is minutes. */
     const MAX_MINUTES = 7 * 24 * 60
 
+    // Flat dictionaries with `{name}` placeholders: the locale service interpolates values, and the `format` fallback
+    // below uses the same syntax so both paths behave identically.
     const zh = {
       summary: '静默 {minutes} 分钟后压缩 · 低于 {tokens} tokens 不压缩',
       summaryDefault: '静默 30 分钟后压缩 · 低于 8000 tokens 不压缩',
@@ -67,12 +105,17 @@ window.__ModuleLoader__.load({
       restartHint: 'no plugin restart',
     }
 
-    /** Interpolate one dictionary entry. */
+    /** Interpolate one dictionary entry; unknown keys stay visible so a missing translation is noticeable in review. */
     function format(template, values) {
       return String(template).replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match))
     }
 
-    /** Values of the form snapshot, with defaults for absent fields. */
+    /**
+     * Map the accepted Host section into the two string drafts the inputs hold.
+     *
+     * Absent or non-numeric values fall back to the plugin defaults rather than "0": the Host may be mid-load or a
+     * deployment may compose a schema without defaults, and an empty form is worse than the documented default.
+     */
     function syncFrom(state) {
       const value = state && state.value && typeof state.value === 'object' ? state.value : {}
       const idleMs = Number.isFinite(value.idleMs) ? value.idleMs : DEFAULT_IDLE_MS
@@ -83,12 +126,19 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Whether the user layer overrides `field`. */
+    /**
+     * Whether the user layer overrides `field`.
+     *
+     * Presence, not value equality: an override that equals the default is still an override, and the Host's
+     * `form.state.user` is the only layer that can tell the difference (the effective `value` cannot).
+     */
     function overridden(state, field) {
       const user = state && state.user && typeof state.user === 'object' ? state.user : {}
       return Object.prototype.hasOwnProperty.call(user, field)
     }
 
+    // Theme tokens keep this readable in light and dark mode without importing the primitives package. `primary` and
+    // `secondary` are functions because a button's style depends on whether it is disabled.
     const styles = {
       root: { display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '640px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: 1.6 },
       intro: { margin: 0, color: 'var(--dsw-alias-label-secondary)' },
@@ -108,10 +158,17 @@ window.__ModuleLoader__.load({
       note: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
     }
 
-    /** The configuration form: idle window in minutes, minimum context pressure in tokens. */
+    /**
+     * The configuration page component, rendered for both `view: 'page'` and `view: 'summary'`.
+     *
+     * Hooks are called before any early return so the hook order stays stable across status transitions; the summary
+     * branch is an ordinary `if` after the hooks for that reason.
+     */
     function ConfigPage(props) {
       const form = props.form
       const state = form && form.state
+      // Prefer the slot-provided translator; fall back to the built-in Chinese dictionary when a deployment runs the
+      // page without a locale service. `t` must always return a string for `format` to interpolate safely.
       const t = (key, values) => {
         const raw = props.t ? props.t(key, values) : format(zh[key] ?? key, values ?? {})
         return typeof raw === 'string' ? raw : format(zh[key] ?? key, values ?? {})
@@ -121,13 +178,18 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState('idle')
       const [message, setMessage] = React.useState('')
 
+      // Re-sync the drafts whenever the Host accepts a new revision: under the page's serial write queue every
+      // accepted write (this page's save/reset or another surface's edit) bumps the revision, so this is the single
+      // source of truth. Depending on `revision` rather than the whole `state` object avoids clobbering typing on
+      // unrelated snapshot updates.
       React.useEffect(() => {
         setDraft(syncFrom(state))
         setStatus('idle')
         setMessage('')
-        // Re-sync whenever the Host accepts a new revision (write, reset or external change).
       }, [revision])
 
+      // The row's one-liner in list views: derive it from the accepted values, not the draft, so a summary never
+      // shows unsaved edits. A summary rendered while the form is still loading uses the documented defaults.
       if (props.view === 'summary') {
         if (!state || state.status !== 'ready') return t('summaryDefault')
         const value = state.value && typeof state.value === 'object' ? state.value : {}
@@ -136,6 +198,8 @@ window.__ModuleLoader__.load({
           tokens: Number.isFinite(value.minTokens) ? value.minTokens : DEFAULT_MIN_TOKENS,
         })
       }
+      // Degrade honestly: no Host form, still loading, or the Host does not serve this namespace. Each message says
+      // which condition holds instead of rendering empty fields that would save defaults while looking editable.
       if (!state) {
         return h('p', { style: styles.intro }, t('noForm'))
       }
@@ -146,6 +210,8 @@ window.__ModuleLoader__.load({
         return h('p', { style: styles.intro }, t('unavailable'))
       }
 
+      // Client-side validation mirrors the Host schema's bounds. It exists for immediate feedback; the Host still
+      // validates the write, and a refusal surfaces through the same `status` message path.
       const minutes = Number(draft.minutes)
       const tokens = Number(draft.minTokens)
       const minutesValid = Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES
@@ -156,6 +222,9 @@ window.__ModuleLoader__.load({
       const disabled = !writable || busy
       const hasOverride = overridden(state, 'idleMs') || overridden(state, 'minTokens')
 
+      // Save sends both fields in one mutation fused to the revision the page rendered. Both ops share a revision
+      // fence, so a concurrent external write refuses the whole pair instead of half-applying it; `ok === false`
+      // means the Host refused (usually a stale revision) and the snapshot now reflects the Host's truth.
       const save = async () => {
         if (!valid || disabled) return
         setStatus('saving')
@@ -173,6 +242,9 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Reset clears both user-layer overrides so the values fall back to the Host's `base` layer (the bundle
+      // defaults or a profile-level declaration). Unsetting an absent field is harmless and keeps the operation
+      // idempotent.
       const reset = async () => {
         if (disabled) return
         setStatus('saving')
@@ -190,6 +262,13 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * Render one labelled numeric field.
+       *
+       * `fieldName` is the Host field (`idleMs` / `minTokens`) because that is what `state.user` and the mutation
+       * paths use; `draftKey` is the local draft key (`minutes` / `minTokens`). Keeping the two apart is what lets
+       * the input show minutes while the Host field is `idleMs`.
+       */
       const renderField = ({ fieldName, draftKey, label, hint, min, max, invalid, invalidText }) => {
         const over = overridden(state, fieldName)
         return h('div', { style: styles.field, key: fieldName },
@@ -211,6 +290,7 @@ window.__ModuleLoader__.load({
             onChange: (event) => {
               const next = event.target.value
               setDraft((current) => ({ ...current, [draftKey]: next }))
+              // Typing after a result clears the result line; otherwise a stale "Saved" would sit beside new edits.
               if (status === 'saved' || status === 'refused' || status === 'failed') { setStatus('idle'); setMessage('') }
             },
           }),
@@ -238,11 +318,14 @@ window.__ModuleLoader__.load({
             status === 'failed' || status === 'refused' ? h('span', { style: styles.error, role: 'alert' }, message) : null,
           ),
         ),
+        !writable ? h('p', { style: styles.note }, t('readonly')) : null,
         h('p', { style: styles.note }, t('restartHint')),
       )
     }
 
     return {
+      // `slots` renders the page; `locale` serves the `channelClaw` namespace through `props.t`. The Host form comes
+      // from the slot props, so the settings service is not a dependency of the page.
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }))
