@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Pre-commit gate: refuse commits that add credentials, secret-shaped content or forbidden local files.
+#
+# Installed by `sh scripts/install-hooks.sh` (sets `core.hooksPath=.githooks` in this clone). The same scanner runs
+# in CI over every tracked file, so a hook that was skipped is still caught before merge. Keep this file POSIX sh
+# so it works on the Linux hosts this repository targets.
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+node scripts/check-secrets.mjs --staged

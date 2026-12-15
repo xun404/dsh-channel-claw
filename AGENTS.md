@@ -1,0 +1,107 @@
+# AGENTS.md
+
+Guidance for agents (and humans) working in this repository.
+
+## What this repository is
+
+Two **independent** DeepSeek Harness (DSH) bundles built on the official IM subsystem:
+
+- **`@dsh-channel/dsh-weixin`** (`packages/dsh-weixin` + adapter/connector packages): the `weixin` platform of the
+  official Bots page. It owns only the Weixin channel.
+- **`@dsh-channel/dsh-channel-claw`** (`packages/dsh-channel-claw`): **Claw tools**, a toolkit that works alongside
+  bots. Today it contains idle context compaction of hosted IM sessions; future bot tooling and settings belong
+  here as additional sections/rows. It is independent of any channel and works for every connector platform
+  (Feishu, Weixin, …).
+
+Do not couple the two bundles. Claw tools may use the IM host, live agents and command runtime, but Weixin must not
+depend on Claw tools and Claw tools must not import Weixin code.
+
+Reference plugins from OpenClaw (`ref-openclaw-lark`, `ref-openclaw-weixin`) are **protocol study only**, ignored by
+git and never shipped; the delivered code must not import or depend on OpenClaw (`scripts/audit-no-openclaw.mjs`).
+
+## Layout
+
+```
+packages/im-adapter-weixin/     iLink protocol adapter (long poll, send, CDN, decode, text mode, state)
+packages/im-connector-weixin/   weixin platform: provision/readiness/answer renderer + platform registration
+packages/dsh-weixin/            installable bundle (row im-connector-weixin, locale/icon/detail)
+packages/dsh-channel-claw/      installable bundle: Host plugin (index.js), config page (client.js), patch, docs
+tests/                          offline test suite (fake iLink, real Cordis mount, renderer, claw watcher)
+docs/                           PLAN.md, WEIXIN.md
+.dsh/skills/                    vendored official DSH skills (dsh-doc, dsh-upgrade-plugin); see below
+scripts/                        check-secrets, audit-no-openclaw, sync-dsh-skills, install-hooks
+.githooks/pre-commit            secret scan before every commit
+.github/workflows/ci.yml        secret scan + OpenClaw audit + tests
+```
+
+## Commands
+
+```sh
+pnpm install
+pnpm test                          # offline test suite (node --test)
+pnpm check                         # secret scan + OpenClaw audit + tests
+pnpm hooks:install                 # enable .githooks/pre-commit in this clone
+pnpm sync:dsh-skills --from "$DSH_INSTALL_DIR"   # refresh vendored official DSH skills
+```
+
+The workspace is plain ESM JavaScript with **no build step**. Tests must run offline against the fake iLink server
+and must not touch a live profile, credentials or the network.
+
+## Working on the bugs and the code
+
+- **Comment the reasoning, not just the effect.** Every module starts with a header that says what it does, why it
+  exists and which tradeoff it encodes. Non-obvious lines carry a "why" comment: the invariant, the protocol quirk,
+  the failure mode avoided. If you change behaviour, update the comment that explains the old behaviour; a stale
+  rationale is worse than none. Do not paste the code back as comments.
+- **Keep the reference boundary.** Protocol facts may be noted in comments; OpenClaw imports/dependencies fail CI.
+- Prefer the narrowest change; add tests for every behaviour change (a failing test first when practical).
+- No new runtime dependency without a reason recorded in the commit message; bundles declare dependencies explicitly
+  (`link:` for workspace packages).
+
+## DSH-specific conventions used here
+
+- **Bundles** are packages with `dsh.bundle.patch` + `cordis.patch.yml` that insert rows by `id` and package name.
+  Rows are disabled/removed in the profile, not in the bundle. Local installs are linked directories.
+- **Local reload**: after editing Host plugin code and recomposing the row (`set_plugin` / Plugins toggle), a nested
+  module may still be cached by ESM; restart the DSH web service when a live check matters. Never restart it from a
+  turn without detached scheduling — a restart kills the running turn.
+- **Claw tools configuration** uses volatile Schemastery fields (`z.natural()...volatile()`): the plugin reads them
+  through `ref.get()` and listens to `loader/volatile-update` to re-arm timers, so saving on the config page applies
+  live without remounting. The page is registered under `plugins.row.config` with key
+  `@dsh-channel/dsh-channel-claw#dsh-channel-claw`; it renders from the Host-provided `form` prop (`state` + `mutate`)
+  rather than importing client UI primitives (cross-plugin value imports are forbidden). `settings.configure({auto:false})`
+  disables the generated settings page. Values persist through the profile's `cordis.patch.yml`.
+- **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
+  reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
+  (verified on a real hosted session). Keep this path if you add other idle maintenance.
+- **Answer fallback** (`answer.js`) is a renderer + `im/message` waterfall listener: the listener takes a Weixin
+  dispatcher turn, the renderer only fires when the turn produced no self-sent message (tracked via `im/stored` and
+  a grace timer). Keep both sides consistent.
+
+## Security rules (non-negotiable)
+
+- The repository is **public**. Never commit tokens, app secrets, API keys, cookies, session logs, `$DSH_HOME`
+  contents, credentials files, storages or `.env` files. Real values belong only in the DSH credential store/profile.
+- `.gitignore` blocks those paths; `scripts/check-secrets.mjs` (pre-commit + CI) blocks by path and by high-signal
+  content patterns. If a finding is a false positive, tighten the pattern with an explanation — never delete the
+  rule or bypass the hook for convenience.
+- Tests and docs use obviously fake tokens (`tok-1`, `TICKET-1`, `cli_fake…` patterns that stay below match lengths);
+  never add realistic-looking sample secrets.
+- If a credential was ever committed, treat it as leaked: rotate it first, then rewrite history; a revert is not
+  enough.
+- Do not run destructive git operations (`push --force`, history rewrite) on `main` without explicit user approval.
+
+## Vendored official DSH skills
+
+`.dsh/skills/dsh-doc/` and `.dsh/skills/dsh-upgrade-plugin/` are verbatim copies of the official skills from
+`@deepseek-ai/dsh-agent-preset/skills` so a fresh clone has the DSH plugin/bundle development reference without the
+running profile. Do not edit them by hand; refresh with `pnpm sync:dsh-skills --from "$DSH_INSTALL_DIR"` after
+upgrading DSH. `SOURCE.md` records the source version. Use `dsh-doc` (and its `references/`) before changing bundle
+manifests, client modules, slots, config forms or icons; use `dsh-upgrade-plugin` when DSH changes break loading.
+
+## Commit and push rhythm
+
+- Commit small, focused, self-contained changes; push to `main` frequently (after `pnpm check` passes and the
+  pre-commit secret scan is green). Do not batch unrelated work into one commit.
+- Commit messages: imperative summary line, then *why* and what was verified. Mention the tests/gates run.
+- `main` is the only branch; do not force-push it.

@@ -3,12 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Feishu and Weixin IM channels for DeepSeek Harness (built on the official DSH IM subsystem)",
+  "description": "Weixin channel and Claw tools (idle compaction) for DeepSeek Harness, built on the official DSH IM subsystem",
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.0",
     "@deepseek-ai/cordis-plugin-im-core": "5.0.1"
+  },
+  "scripts": {
+    "test": "node --test tests/weixin.test.mjs tests/mount.test.mjs tests/answer.test.mjs tests/channel-claw.test.mjs",
+    "check:secrets": "node scripts/check-secrets.mjs --all",
+    "check:openclaw": "node scripts/audit-no-openclaw.mjs",
+    "check": "npm run check:secrets && npm run check:openclaw && npm test",
+    "sync:dsh-skills": "node scripts/sync-dsh-skills.mjs",
+    "hooks:install": "sh scripts/install-hooks.sh"
   }
 }

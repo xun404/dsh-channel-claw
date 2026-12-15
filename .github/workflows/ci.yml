@@ -1,0 +1,42 @@
+# CI gates for the public repository: no secrets, no OpenClaw dependency, tests green.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history so the secret scan can later be extended to committed blobs without a shallow-clone gap.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Scan tracked files for secrets and forbidden paths
+        run: node scripts/check-secrets.mjs --all
+      - name: Audit that OpenClaw is not imported or depended on
+        run: node scripts/audit-no-openclaw.mjs
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run offline test suite
+        run: pnpm test
