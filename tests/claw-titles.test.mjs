@@ -1,18 +1,4 @@
-/**
- * Claw tools session titles: sidebar names for IM dispatcher conversations, including the latest sender uid.
- *
- * Test design: `titleForSession` is pure and exercises the naming rules (bot label, platform prefix only when the
- * label does not name its platform, role suffixes, uid suffix, 80-byte fitting that keeps role + uid, non-dispatcher
- * records ignored). `createClawTitles` runs against a fake host with the exact services it uses (`im.sessions`,
- * `agents`, `imConnector`, `sessionTitle`, optional `sessionController`, `sessions`) and a fake Session whose `append`
- * folds a `session/title` event into the title store (the production path), so tests cover: fallback-source titles
- * are written/refreshed, manual (`user`) and automatic (`provider`) titles are never overwritten, uids come from live
- * `im/message` events (observeMessage) and are refreshed on `session/event` user/message, cold/orphan logs fall back to
- * their `<im-chat>`/`<im-message from>` envelopes, only untitled sessions are resolved by backfill, and failures are
- * contained and logged.
- *
- * Run with `node --test tests/`.
- */
+/** Sidebar titles for IM dispatcher conversations: bot/role/latest-uid format, fallback updates and backfill. */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

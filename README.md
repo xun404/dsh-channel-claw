@@ -38,7 +38,7 @@ dsh plugin --profile web add /path/to/dsh-channel/packages/dsh-channel-claw
 
 侧栏会话标题：Claw tools 会为每个 IM 机器人会话补上可读标题并带上最新发送者 uid（如 `羊副市长-feishu · ou_fake_user`、`羊副市长-Wechat · o9cq_fake_user@im.wechat`、`管理员 · o9cq_fake_user@im.wechat · 羊副市长-Wechat`；角色会话把角色与 uid 放在前面，让窄侧栏也能看到 uid，完整标题在悬停卡片中显示）。同一角色会话有新的用户发言时 uid 会刷新；手动改名（`user` 标题）与自动标题（`provider`）不会被覆盖；旧的飞书/微信会话日志也会在启动后自动补齐。
 
-聊天内可用命令：`/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员；**管理员名单同时决定谁能使用 `claw-admin` 预设**，只添加可信任的人）。启用角色预设后，`/whoami` 显示你的角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（管理员与普通用户互不影响；`/new`、`/status`、`/compact` 需在该角色会话的主聊天，`/stop` 任意已绑定聊天均可）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 `docs/DETAIL.md`。
+聊天内可用命令：`/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员；**管理员名单同时决定谁能使用 `claw-admin` 预设**，只添加可信任的人）。启用角色预设后，`/whoami` 显示你的角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（管理员与普通用户互不影响；`/new`、`/status`、`/compact` 需在该角色会话的主聊天，`/stop` 任意已绑定聊天均可）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 [docs/DETAIL.md](packages/dsh-channel-claw/docs/DETAIL.md)。
 
 ## 开发与检查
 
@@ -50,7 +50,7 @@ pnpm hooks:install   # 启用 .githooks/pre-commit 密钥扫描
 ```
 
 - 官方 DSH 开发 skill（`dsh-doc`、`dsh-upgrade-plugin`）已内置于 [`.dsh/skills/`](.dsh/skills)，刷新：`pnpm sync:dsh-skills --from "$DSH_INSTALL_DIR"`。
-- 仓库约定与协作指南见 [AGENTS.md](AGENTS.md)；完整规划与实施记录见 [docs/PLAN.md](docs/PLAN.md)。
+- 仓库约定与协作指南见 [AGENTS.md](AGENTS.md)。
 
 ## 安全
 

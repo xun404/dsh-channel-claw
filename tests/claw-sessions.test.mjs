@@ -1,18 +1,4 @@
-/**
- * Bot-session maintenance: listing/clearing the native and role dispatcher sessions and the authenticated Connection
- * fetch route the Claw tools page calls.
- *
- * Test design: the real `createClawSessions`/`createClawSessionRoutes` code runs against a fake IM host (in-memory
- * session map with the same `get`/`list`/`reset` contract, including `expectedGeneration` and generation advance) and
- * a fake connector bot list. That keeps the focus on the semantics this layer owns: only current connector bots are
- * reachable, native/admin/user role keys are listed and cleared independently or together, missing sessions are
- * reported rather than errors, reset uses the native reason and generation guard, per-session failures do not abort a
- * global clear, and the HTTP surface validates method/body/source/role. The actual `ctx.im.sessions.reset`
- * implementation is native and covered by its own package; a live check against a temporary bot exercises the same
- * route end-to-end.
- *
- * Run with `node --test tests/`.
- */
+/** Bot-session listing/clearing and the authenticated Connection fetch route used by the config page. */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

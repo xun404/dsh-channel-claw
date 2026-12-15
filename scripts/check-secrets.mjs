@@ -58,7 +58,7 @@ const CONTENT_RULES = [
 const TEXT_EXT = new Set(['', '.js', '.mjs', '.cjs', '.ts', '.json', '.yml', '.yaml', '.md', '.svg', '.txt', '.css', '.html', '.sh', '.toml', '.xml', '.lock', '.gitignore', '.githooks'])
 
 /** Files this repository vendors on purpose: only credential-shaped content is checked, never the path policy. */
-const VENDORED_PREFIXES = ['.dsh/skills/', 'docs/PLAN.md', 'tests/']
+const VENDORED_PREFIXES = ['.dsh/skills/', 'tests/']
 
 /** Collect the paths to scan. */
 function listFiles() {

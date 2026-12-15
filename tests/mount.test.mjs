@@ -1,16 +1,4 @@
-/**
- * Mounts the adapter as a real Cordis plugin over the Satori service, which is what the IM connector does for one
- * enabled bot. This exercises configuration validation, class-plugin instantiation, bot registration and teardown —
- * the parts the unit tests above stub out.
- *
- * Test design: this is the one test that runs a real Cordis context and the real Satori service, because class-plugin
- * wiring, schema validation and fiber disposal cannot be proven against a fake context. Everything that could touch
- * the network points at the in-process fake iLink server, and the long-poll window is shortened so the test only waits
- * for one real poll before disposing the fiber. Teardown is asserted (zero bots) so a leak in `connect`/`disconnect`
- * fails here rather than surfacing as a dangling loop in a profile.
- *
- * Run with `node --test tests/`.
- */
+/** Mounts the adapter as a real Cordis plugin over Satori (configuration, registration, teardown). */
 
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'

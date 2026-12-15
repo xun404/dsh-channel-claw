@@ -1,15 +1,4 @@
-/**
- * Offline suite of the Weixin channel packages: protocol client, CDN transfer, inbound decoding, the text mode,
- * QR provisioning, readiness and the adapter's polling/send/resource paths against a fake iLink backend.
- *
- * Test design: each behaviour is driven through the real code with only the network replaced by the fake iLink
- * server, so the protocol shapes, AES key encodings and error classification are tested as shipped. Timing-sensitive
- * paths (long poll, persistence debounce) use shortened windows and wait on observable state (request counts, stored
- * rows) rather than fixed sleeps where possible; stored tokens are obviously fake and sized below the secret-scan
- * patterns so the repository gate stays green.
- *
- * Run with `node --test tests/`.
- */
+/** Offline suite for the Weixin channel packages: protocol client, CDN, decode, text mode, QR, readiness, adapter. */
 
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'

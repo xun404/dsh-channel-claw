@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Weixin channel and Claw tools (idle compaction) for DeepSeek Harness, built on the official DSH IM subsystem",
+  "description": "Weixin channel and Claw tools for DeepSeek Harness, built on the official DSH IM subsystem",
   "engines": {
     "node": ">=22"
   },

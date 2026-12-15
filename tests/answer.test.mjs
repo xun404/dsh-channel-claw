@@ -1,15 +1,4 @@
-/**
- * The Weixin answer route and renderer: messages are claimed by a dispatcher session whose output publishes the final
- * answer, and a turn that already sent something publishes nothing twice.
- *
- * Test design: the listener is a pure function of `ctx.im` events, so the fake host mirrors only the slice the module
- * touches (`sessions`, `outputs`, `history`, `on`) and records every mutation. No dispatcher, agent or network is
- * involved: the contract under test is the session record written on claim and the publish/skip decision at turn end.
- * The grace-window edge is covered through the `im/stored` listener instead of sleeping, so the suite stays fast
- * and deterministic; an integration that needs the real event order belongs in a live profile check.
- *
- * Run with `node --test tests/`.
- */
+/** Weixin answer route/renderer: claim dispatcher turns and publish the final answer once, never twice. */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

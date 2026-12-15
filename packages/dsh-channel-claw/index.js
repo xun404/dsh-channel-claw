@@ -1,78 +1,25 @@
 /**
- * dsh-channel-claw — idle compaction of IM hosted sessions.
+ * dsh-channel-claw — Claw tools for DSH IM bots.
  *
- * A bot conversation that goes quiet leaves a long history behind: the provider's prompt cache expires during the
- * idle window, so the next message re-sends the whole conversation at full price. This plugin watches each hosted IM
- * session (the dispatcher session of every Feishu/Weixin bot of the official IM bundle) and, once a configurable idle
- * window passes with no new activity, runs `/compact` in that agent's own scope — the same idle-maintenance path the
- * interactive command uses. The next turn then starts from the compacted history, which is short enough to be cached
- * again after its first request instead of replaying an expired prefix.
- *
- * The plugin is independent of any channel: it is composed beside the IM host and works for every connector platform.
- * Claw tools is a toolbox, not a single feature: future bot-facing tools/settings belong here as additional
- * capabilities and configuration-page sections (see `client.js`), sharing the same package, row and page.
- *
- * Besides idle compaction, Claw tools carries the **bot model reasoning effort** setting: per-bot `botEffort` entries
- * (keyed by IM source id, e.g. `im-connector:bot-…`) select a thinking level for a bot's dispatcher agent. This is an
- * additive hook that leaves the official IM/Bots plugins untouched:
- * - the native IM host opens its dispatcher agent with `{ provider, model }` and never sets an effort;
- * - on `agent/created` (and, for already-live agents, on mount or a volatile config write) this plugin reads the
- *   bot's dispatcher record from `ctx.im.sessions.of(sessionId)` (its key `im:dispatcher:<source id>` names the bot),
- *   validates the effort against `ctx.llm.resolveModelInfo(provider, model)`, and appends a durable
- *   `agent.model.select({ provider, model, reasoningEffort })` selection. Sessions are created/restored by the host,
- *   so the hook must not fail them: every failure is caught and logged.
- * - an unset/empty effort is the default and changes nothing; a route the user switched manually (current
- *   provider/model differs from the dispatcher composition) is respected and skipped; clearing an effort reverts only
- *   a selection this plugin recorded in the current process.
- *
- * Claw tools also **completes the IM chat commands and gates privileged ones** (`./commands.js`): a prepended
- * `im/message` listener runs before the native `im-session-commands` plugin, answers `/whoami` and `/effort`
- * (view/set the per-bot thinking level, persisted through the profile configuration editor), re-renders `/help` with
- * the full command list and permission marks, and enforces the configurable command policy (`commandAccess`,
- * `commandAdmins`, `commandRules`) for `/stop`, `/clear`, `/new`, passthrough commands such as `/compact`, and
- * `/effort <level>`. Read-only commands stay open to everyone; the bot's recorded owner always counts as an admin.
- * Allowed native commands are forwarded with `next()`, so the native plugin keeps owning execution and receipts;
- * disabling Claw tools restores native-only behaviour.
- *
- * Finally, Claw tools exposes a **one-click bot-session clear** surface (`./sessions.js`): an authenticated same-origin
- * Connection fetch route (`GET/POST /api/claw-tools/sessions`) lists each connector bot with its dispatcher sessions
- * and clears one session, one bot or all bots through the native `ctx.im.sessions.reset` (the same operation as
- * `/new`). Only dispatcher sessions of current connector bots are reachable; message logs, bot configuration and
- * credentials are untouched, and the old session log stays in the session store.
- *
- * Claw tools also **ships two Agent presets and routes bot messages by sender role** (`./roles.js`): `claw-admin`
- * (full shell/file/web/skill/subagent tools) for the bot's recorded owner and `commandAdmins`, `claw-user` (safe
- * chat/web capability set) for every other sender. Each role gets its own dispatcher session
- * (`im:dispatcher:<source>:admin` / `:user`) with its own preset, context and bindings; the role listener is
- * prepended but registered before the command listener, so the command layer runs first and executes session
- * commands against the sender's role session only. A separate `systemPrompt` section supplies dispatcher guidance
- * for role sessions, and Claw's own final-answer renderer covers role sessions whose platform has no output
- * renderer. The defaults (`claw-admin` / `claw-user`) are declared by this bundle's patch as ordinary
- * `@deepseek-ai/dsh-agent-preset` rows; a bot's map entry may be set to `''` to follow that bot's native Bots-page
- * preset for the role, or to another preset id from the roster.
- *
- * Claw tools also gives IM dispatcher conversations a readable **sidebar title** (`./titles.js`): DSH's session-title
- * service only auto-titles `user/message` events whose source is `{kind:'user'}`, while IM deliveries are
- * `{kind:'im', form:'relay'}`, so Feishu/Weixin sessions (native and role) would otherwise stay "未命名". Claw tools
- * fills connector dispatcher sessions with `<bot> · <uid>` (native) or `管理员|普通用户 · <uid> · <bot>` (role) as a
- * `fallback`-sourced `session/title` event, so the uid refreshes when a shared role session gets a new speaker; a
- * manual (`user`) or automatic (`provider`) title is never overwritten. The uid comes from the live `im/message`
- * sender (recorded per chat by the frontmost command listener) and is applied on `agent/created`, on `session/event`
- * `user/message` events, at mount, and by the one-time cold/orphan backfill (only untitled sessions are resolved;
- * old logs are matched to their bot via the `<im-chat source>` envelope and to the sender via `<im-message from>`).
+ * A toolkit that works beside the official IM host and Bots page without modifying them:
+ * - Idle compaction: after a quiet window, runs `/compact` in a hosted IM session's own agent scope so the next
+ *   message starts from a shorter, cacheable context. Only real activity arms the timer; a compaction checkpoint must
+ *   not re-arm it, and `minTokens` gates the compactable history (not raw prompt pressure).
+ * - Agent presets and role routing (`roles.js`): `claw-admin` / `claw-user` presets into independent
+ *   `im:dispatcher:<source>:admin|user` sessions with their own prompt guidance and answer fallback.
+ * - Session titles (`titles.js`): `fallback`-sourced `session/title` events with the latest sender uid, never
+ *   overwriting manual or provider titles.
+ * - Per-bot reasoning effort (`botEffort`), extended chat commands with configurable permissions (`commands.js`),
+ *   and one-click bot-session clearing via an authenticated route (`sessions.js`).
  *
  * Rules:
- * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
- *   never touched.
- * - Activity is any durable user message, turn or step of that session; work in progress restarts the idle window.
- * - `/compact` refuses an active agent (the command reports busy); the attempt is rescheduled, never forced.
- * - A session whose compactable history is below `minTokens` is left alone: `/compact` shadows everything except the
- *   retained last surface node, so a tiny history can only produce a summary that is not smaller (a DSH compaction
- *   error), while raw prompt pressure includes the large fixed system/tools overhead and stays high after compaction.
- *   and buys nothing.
- * - Both settings are `volatile`, so the row's configuration page edits them live: `loader/volatile-update` re-arms
- *   every timer with the new window instead of remounting the plugin.
- * - Failures are logged and retried on the next idle window, never raised into the agent.
+ * - Only hosted IM sessions (`ctx.im.sessions.of(sessionId)`) are considered; Web sessions and arbitrary hosted
+ *   sessions are never touched. Every hook catches and logs its own failures rather than breaking agent creation,
+ *   routing or commands.
+ * - `/compact` refuses an active agent (busy is deferred by one idle window); other failures are logged and wait for
+ *   the next real activity or a manual `/compact`.
+ * - `idleMs`, `minTokens` and the per-bot maps are `volatile`: configuration edits apply live via
+ *   `loader/volatile-update` without remounting the plugin.
  *
  * @module @dsh-channel/dsh-channel-claw
  */

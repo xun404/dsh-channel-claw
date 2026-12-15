@@ -1,34 +1,22 @@
 /**
  * Readable sidebar titles for IM dispatcher conversations, including the latest sender uid.
  *
- * Why this exists: DSH's `session-title` service only auto-titles `user/message` events whose source is
- * `{ kind: 'user' }` (Web/Desktop prompts). IM host deliveries are recorded with `{ kind: 'im', form: 'relay' }`, so
- * every Feishu/Weixin dispatcher session — and every Claw role session — keeps `title: null` and renders as
- * "未命名" in the sidebar. Claw tools knows the bot record and the role encoded in the session key, so it derives an
- * operator-readable title and appends it as a log-only `session/title` event.
+ * DSH auto-titles only `user/message` events with `source.kind === 'user'`; IM relay deliveries use
+ * `{kind:'im', form:'relay'}`, so dispatcher sessions (native and role) would stay `未命名`. Claw derives a title from
+ * the bot record, the role in the session key and the latest sender uid, and appends it as a log-only `session/title`
+ * event with `source: {kind:'fallback'}` — fallback so a shared role session can refresh the uid, while manual `user`
+ * renames and automatic `provider` titles are never overwritten.
  *
- * Format: native sessions use `<base> · <uid>`; role sessions put the role and uid first — `管理员 · <uid> · <base>` /
- * `普通用户 · <uid> · <base>` — so the uid stays visible in the narrow sidebar (the full title, including the bot name
- * at the end, is shown in the row's hover card). `<base>` is the bot label; if the label does not already name its
- * platform, `飞书` / `微信` / `QQ · ` is prefixed. Without a known uid the role still leads (`管理员 · <base>`).
- * Titles fit DSH's default 80-byte title budget by truncating `<base>` first, never the role or uid.
+ * Format: native `<bot> · <uid>`; role sessions `管理员 · <uid> · <bot>` / `普通用户 · <uid> · <bot>` (role+uid lead
+ * so the narrow sidebar keeps the uid visible; hover shows the full title). A bot label that does not name its
+ * platform gets a `飞书`/`微信`/`QQ · ` prefix. Titles fit DSH's 80-byte default by truncating the bot base first,
+ * never the role or uid; no uid yet gives `管理员 · <bot>`.
  *
- * Ownership and updates:
- * - Claw writes generated titles with `source: { kind: 'fallback' }` (never via the user-rename path), so it can
- *   refresh the uid when another participant speaks in a shared role session. A `user` title (manual rename) or a
- *   `provider` title (automatic title provider) is never overwritten. The fallback source is still a normal
- *   `session/title` event and appears in the title projection; it carries no model-visible content.
- * - Sender uid comes from the live `im/message` event (`sender.id`, recorded per chat by `observeMessage`) and is
- *   refreshed on `session/event` `user/message` events (`observeSessionMessage`), so a shared admin/user role session
- *   shows the uid of its latest speaker. For cold sessions and old logs the first/last `<im-message from="…">`
- *   envelope attribute is the fallback (adapters that omit display names put the uid there; name-like/CJK values are
- *   ignored rather than mistaken for a uid). The first `<im-chat source="…">` attribute names the bot of an orphaned
- *   log whose `im_sessions` record was reset or superseded.
- * - Live agents are titled on `agent/created` and at plugin mount. Cold dispatcher sessions are backfilled once
- *   through the optional `sessionController`: only when its list shows no title does Claw resolve the agent just to
- *   append the title, so already-titled conversations are never reopened. Without `sessionController`/`sessionTitle`
- *   a cold session receives its title on its next open.
- * - Every failure is caught and logged; title maintenance never breaks routing, agent creation or commands.
+ * Uid: live `im/message` sender ids are recorded per chat by `observeMessage`, and `observeSessionMessage` refreshes a
+ * title on `session/event` user/message; cold/orphan logs fall back to `<im-message from>` (only when uid-like; CJK
+ * names are ignored). Orphaned logs whose `im_sessions` record was reset are matched to a bot by `<im-chat source>`
+ * and titled as that bot's native conversation. Live agents are titled on `agent/created` and mount; cold sessions
+ * through the optional `sessionController` (only untitled ones are resolved). Failures are logged, never thrown.
  *
  * @module @dsh-channel/dsh-channel-claw/titles
  */
@@ -36,10 +24,10 @@
 import { ROLE_ADMIN, ROLE_USER, roleSessionInfo } from './roles.js'
 
 /** Prefix of a connector bot's admission-rule/source id. */
-export const CONNECTOR_SOURCE_PREFIX = 'im-connector:'
+const CONNECTOR_SOURCE_PREFIX = 'im-connector:'
 
 /** Human platform labels used when a bot label alone would not identify the platform. */
-export const PLATFORM_LABELS = { lark: '飞书', feishu: '飞书', weixin: '微信', qq: 'QQ' }
+const PLATFORM_LABELS = { lark: '飞书', feishu: '飞书', weixin: '微信', qq: 'QQ' }
 
 /** DSH's default `session-title.maxTitleBytes`; Claw fits its generated titles to this budget. */
 export const MAX_TITLE_BYTES = 80
@@ -185,7 +173,7 @@ export function titleForSession(record, bot, uid) {
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx plugin context carrying `im` and `agents`; `imConnector`,
  *   `sessions`, `sessionTitle`, `sessionController` and `logger` are optional (guarded lookups).
- * @returns {object} title maintenance API used by `index.js`: `observeMessage`, `observeSessionMessage`, `titleFor`,
+ * @returns {object} title maintenance API used by `index.js`: `observeMessage`, `observeSessionMessage`,
  *   `titleSession`, `titleAgent`, `titleLiveAgents`, `backfill`.
  */
 export function createClawTitles(ctx) {
@@ -410,13 +398,6 @@ export function createClawTitles(ctx) {
     }
   }
 
-  /** Derive the title for one hosted record using current connector metadata and optional uid. */
-  const titleFor = (record, uid) => {
-    const info = roleSessionInfo(record)
-    if (info === undefined || !info.sourceId.startsWith(CONNECTOR_SOURCE_PREFIX)) return undefined
-    return titleForSession(record, botOf(info.sourceId), uid)
-  }
-
   /**
    * Fill/refresh one live agent's title. The envelope identifies the chat and a fallback uid; a live sender captured by
    * `observeMessage` overrides it, so a cold open after a message uses the actual sender id.
@@ -621,5 +602,5 @@ export function createClawTitles(ctx) {
     return stats
   }
 
-  return { observeMessage, observeSessionMessage, titleFor, titleSession, titleAgent, titleLiveAgents, backfill }
+  return { observeMessage, observeSessionMessage, titleSession, titleAgent, titleLiveAgents, backfill }
 }

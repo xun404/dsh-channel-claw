@@ -1,18 +1,4 @@
-/**
- * Role Agent presets: sender-role routing into independent admin/user dispatcher sessions, role-aware commands,
- * prompt guidance, output selection and the final-answer fallback.
- *
- * Test design: `createClawRoles`, `createClawCommands` and `createClawRoleOutput` run against a fake IM host that
- * mirrors the native session contract (`get`/`ensure`/`reset` with expectedGeneration/generation advance,
- * `deliveredTo`, `of`, `agent`, `stop`), a fake `agentPresets` registry and a fake command runtime. The tests assert
- * the semantics this layer owns: role/preset resolution (owner + admin list, built-in defaults vs explicit follow
- * native), independent session keys and compositions, native fallback when a preset is unavailable or follows the
- * Bots-page preset, output selection (native output → Claw fallback), idempotent delivery, and that role-scoped
- * commands only touch the sender's own role session. The real hosted reset/agent implementations are native; a live
- * check with a temporary bot exercises the same code path end-to-end.
- *
- * Run with `node --test tests/`.
- */
+/** Role Agent presets: sender-role routing, role commands, prompt guidance, output selection and answer fallback. */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

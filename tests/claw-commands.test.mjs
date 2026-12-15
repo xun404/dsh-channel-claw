@@ -1,16 +1,4 @@
-/**
- * Claw tools chat commands and permission layer (`commands.js`): extension commands, permission gating and the
- * bridge that forwards allowed native commands to `next()`.
- *
- * Test design: the module is a pure function of a `ctx` slice and an `im/message` event, so each case builds a fake
- * host with only the services the layer touches (`im.sessions`, optional `imConnector`/`llm`/`configEditor`,
- * `logger`), a fake event with a reply recorder, and a fake `next()` that records whether the native plugin would
- * receive the message. No IM host, network or profile is involved, and the command writes are verified through the
- * same `configEditor.edit` callback shape the real profile editor calls. The native plugin's own behaviour is covered
- * by its package; here `next()` stands for it, which is exactly the contract the additive layer relies on.
- *
- * Run with `node --test tests/`.
- */
+/** Chat commands and permissions: extension commands, gating and forwarding allowed native commands. */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

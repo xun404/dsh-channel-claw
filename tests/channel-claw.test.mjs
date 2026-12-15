@@ -1,25 +1,4 @@
-/**
- * Claw tools host plugin: idle compaction of IM hosted sessions and per-bot model reasoning effort.
- *
- * Idle compaction: the window restarts on activity, a busy agent is retried, small histories and ordinary sessions
- * are left alone, and disposing the plugin clears every timer.
- *
- * Bot effort: a configured level is applied to a hosted dispatcher agent on `agent/created` through
- * `agent.model.select`, validated against the model's advertised levels, re-applied on a volatile config write,
- * reverted only when the plugin itself applied the previous level, and never applied when the config is unset, the
- * session is not a bot dispatcher, the user switched the route, or the model does not offer the level.
- *
- * Test design: the plugin is driven through real timers with tiny windows (tens of milliseconds) so the scheduling,
- * activity reset, busy reschedule and volatile re-arm are the real code paths, not mocked clocks. The seam for
- * compaction is the command runtime (`ctx.commands.execute`), which stands in for the preset-scoped `/compact`
- * command: that command is reached on a live session separately (see docs/PLAN.md §12); here only its result shape
- * matters. Hosted sessions are simulated by `im.sessions.of`, the exact predicate the plugin uses, and the effort
- * tests use a real `agent.model`-shaped fake (a durable selection value plus a `select` recorder) so assertions cover
- * the exact selection written to the session log. Capability validation is faked through `ctx.get('llm')`, which is
- * the same optional lookup the production plugin performs.
- *
- * Run with `node --test tests/`.
- */
+/** Claw host plugin: idle-compaction scheduling/history gate and per-bot reasoning effort. */
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
