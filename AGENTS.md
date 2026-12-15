@@ -9,9 +9,9 @@ Two **independent** DeepSeek Harness (DSH) bundles built on the official IM subs
 - **`@dsh-channel/dsh-weixin`** (`packages/dsh-weixin` + adapter/connector packages): the `weixin` platform of the
   official Bots page. It owns only the Weixin channel.
 - **`@dsh-channel/dsh-channel-claw`** (`packages/dsh-channel-claw`): **Claw tools**, a toolkit that works alongside
-  bots. Today it contains idle context compaction of hosted IM sessions; future bot tooling and settings belong
-  here as additional sections/rows. It is independent of any channel and works for every connector platform
-  (Feishu, Weixin, …).
+  bots. Today it contains idle context compaction of hosted IM sessions and per-bot model reasoning effort; future
+  bot tooling and settings belong here as additional sections/rows. It is independent of any channel and works for
+  every connector platform (Feishu, Weixin, …).
 
 Do not couple the two bundles. Claw tools may use the IM host, live agents and command runtime, but Weixin must not
 depend on Claw tools and Claw tools must not import Weixin code.
@@ -65,18 +65,28 @@ and must not touch a live profile, credentials or the network.
 - **Local reload**: after editing Host plugin code and recomposing the row (`set_plugin` / Plugins toggle), a nested
   module may still be cached by ESM; restart the DSH web service when a live check matters. Never restart it from a
   turn without detached scheduling — a restart kills the running turn.
-- **Claw tools configuration** uses volatile Schemastery fields (`z.natural()...volatile()`): the plugin reads them
-  through `ref.get()` and listens to `loader/volatile-update` to re-arm timers, so saving on the config page applies
-  live without remounting. The page is registered under `plugins.row.config` with key
-  `@dsh-channel/dsh-channel-claw#dsh-channel-claw`; it renders from the Host-provided `form` prop (`state` + `mutate`)
-  rather than importing client UI primitives (cross-plugin value imports are forbidden). `settings.configure({auto:false})`
-  disables the generated settings page. Values persist through the profile's `cordis.patch.yml`.
+- **Claw tools configuration** uses volatile Schemastery fields (`z.natural()...volatile()`, and `z.dict(...).volatile()`
+  for `botEffort`): the plugin reads them through `ref.get()` and listens to `loader/volatile-update` to re-arm timers
+  and re-apply efforts, so saving on the config page applies live without remounting. The page is registered under
+  `plugins.row.config` with key `@dsh-channel/dsh-channel-claw#dsh-channel-claw`; it renders from the Host-provided
+  `form` prop (`state` + `mutate`) rather than importing client UI primitives (cross-plugin value imports are
+  forbidden). `settings.configure({auto:false})` disables the generated settings page. Values persist through the
+  profile's `cordis.patch.yml`. The row patch declares no `config` of its own so an override written by the settings
+  engine contains only fields with real overrides.
 - **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
   reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
   (verified on a real hosted session). Keep this path if you add other idle maintenance.
 - **Answer fallback** (`answer.js`) is a renderer + `im/message` waterfall listener: the listener takes a Weixin
   dispatcher turn, the renderer only fires when the turn produced no self-sent message (tracked via `im/stored` and
   a grace timer). Keep both sides consistent.
+- **Bot reasoning effort** (`dsh-channel-claw`): the native Bots page and IM host never set an effort, so Claw tools
+  hooks `agent/created` (serial, before the first request), the plugin mount, and `loader/volatile-update`; it reads
+  the bot's dispatcher record from `ctx.im.sessions.of(sessionId)` (key `im:dispatcher:<source id>`), validates the
+  level with `ctx.llm.resolveModelInfo(provider, model)` (callers own capability validation), and appends
+  `agent.model.select({ provider, model, reasoningEffort })`. `botEffort` is a volatile dict keyed by source id; the
+  client page lists bots through the optional `remote.imConnector` watch stream and levels through `remote.models`
+  catalog. Never clear a selection the plugin did not record itself, never override a manually switched route, and
+  keep every failure caught/logged: this hook runs during agent creation owned by the native host.
 
 ## Security rules (non-negotiable)
 

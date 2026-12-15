@@ -1,9 +1,12 @@
 # Claw tools
 
 Tools that work alongside bots in DeepSeek Harness. The plugin is independent of any single channel: it composes beside
-the IM host and serves every connector platform (Feishu, Weixin, …) at once.
+the IM host and serves every connector platform (Feishu, Weixin, …) at once. Future bot-facing tools and settings join
+the same package, row and configuration page.
 
-## What it does today: idle compaction
+## What it does today
+
+### 1. Idle compaction
 
 A bot conversation that goes quiet leaves a long history behind, and the provider's prompt cache expires during the
 idle window; the next message would re-send the whole conversation at full price. Claw tools watches each **hosted IM
@@ -17,21 +20,57 @@ from the compacted history, which is short enough to be cached again after its f
 - Context pressure below the minimum is left alone (summarising a tiny history costs more than it saves).
 - Both settings are live: saving the configuration page re-arms every timer immediately, without restarting the plugin.
 
+### 2. Bot model reasoning effort
+
+The native Bots page lets a bot choose its answering agent's preset, provider, model and working directory, but not a
+reasoning effort. Claw tools adds **per-bot thinking effort** without modifying the official IM/Bots plugins:
+
+- The configuration page lists the bots from the Bots page (`imConnector` Remote) and, for each bot with a dispatcher,
+  offers the effort levels its `provider/model` advertises in the Host model catalog (for example Low / High / Max).
+  `Model default` (empty) means the native behaviour.
+- Selected levels are stored in this row's volatile `botEffort` map keyed by the bot's IM source id
+  (`im-connector:bot-<hex>`), so they survive native Bots-page edits and apply per bot.
+- When a bot's dispatcher agent is created or resumed, the Host hook reads the dispatcher composition
+  (`provider`, `model`) from the session record, validates the configured level against `ctx.llm.resolveModelInfo`,
+  and appends a durable model selection (`agent.model.select({ provider, model, reasoningEffort })`). The next turn
+  uses that effort; no native plugin code is touched.
+- A configuration save applies to **already-open** dispatcher agents immediately (volatile update). Clearing an
+  override reverts a level only when this plugin applied it in the current process; a manually chosen model route or
+  effort is left alone. An unsupported level is skipped with a warning; the bot keeps working.
+
 ## Configuration
 
 Open **Plugins → Claw tools → dsh-channel-claw → configure**:
+
+**Compaction policy**
 
 | Field | Default | Meaning |
 |---|---|---|
 | Idle window (minutes) | 30 | Quiet time with no new activity before compaction runs. |
 | Minimum context pressure (tokens) | 8000 | Sessions below this pressure are skipped. |
 
-Saving writes the two values to the user patch layer; resetting clears the override and restores the defaults above.
+**Bot model (reasoning effort)**
+
+| Control | Default | Meaning |
+|---|---|---|
+| Per-bot effort | Model default | Thinking level for that bot's answering agent; levels come from the model catalog. |
+
+Saving writes a profile override (`cordis.patch.yml`); the row itself declares no config, so only fields with real
+overrides are serialized. Resetting clears the override and restores the defaults above.
 
 ## Limits
 
 - Compaction needs the session's agent to be live and idle. A session whose agent was disposed is compacted on its next
   idle window after a message reopens it, not while cold.
 - A session whose preset composes no `/compact` command is skipped and logged.
-- The plugin needs the official IM bundle (`@deepseek-ai/dsh-im-bundle`) composed for the host, agent and command
-  services; it starts no bot and reads no credential.
+- Effort applies to a bot's **dispatcher** session (`im:dispatcher:<source id>`); task or one-shot hosted sessions are
+  not touched.
+- The effort must be advertised by the model; the Host validates against the live model catalog and skips unsupported
+  levels. The configuration page falls back to a free-text effort field when the catalog cannot be read.
+- A level recorded in a session log stays with that session after a restart until the model is changed or the session
+  is reset; clearing the configuration reverts live agents and only selections this plugin recorded in the running
+  process.
+- The plugin needs the official IM bundle (`@deepseek-ai/dsh-im-bundle`) composed for the host, agent, connector and
+  command services; it starts no bot and reads no credential. The effort section additionally needs the Bots page
+  client (`remote.imConnector`) and model catalog (`remote.models`); without them the page explains why it cannot list
+  bots and still allows clearing overrides.
