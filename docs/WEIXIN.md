@@ -18,7 +18,7 @@
 3. 创建后点 **Check setup** 确认 token 有效（`ready`）。
 4. 在微信里给机器人发消息；Agent 通过 `im_reply` / `im_send` / `im_send_file` 回答。
 5. 聊天内可用 `/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/new`、`/clear`、`/stop`、`/compact`。其中 `/whoami`、`/effort`（设置/恢复）与增强版 `/help` 由 Claw tools 提供；特权命令权限、管理员名单与按命令覆盖在 **Plugins → Claw tools → 命令与权限** 配置（默认与原生一致为所有人可执行，机器人所有者自动视为管理员）。
-6. 角色 Agent 预设（Claw tools 默认启用）：管理员（所有者 + 管理员名单）进入 `claw-admin` 预设的独立会话，普通用户进入 `claw-user` 预设的独立会话；可在 **Plugins → Claw tools → Agent 预设** 为每个机器人分别改选其它预设或“跟随 Bots 页”。`/whoami` 会显示当前角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话。
+6. 角色 Agent 预设（Claw tools 默认启用）：管理员（所有者 + 管理员名单）进入 `claw-admin` 预设的独立会话，普通用户进入 `claw-user` 预设的独立会话；可在 **Plugins → Claw tools → Agent 预设** 为每个机器人分别改选其它预设或“跟随 Bots 页”。`/whoami` 会显示当前角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（`/new`、`/status`、`/compact` 需在主聊天，`/stop` 任意已绑定聊天均可）。管理员名单同时决定谁获得 `claw-admin`（shell/文件/子代理）工具，请只添加可信任的人。
 
 > 机器人只有在 Bots 页配置了回答 Agent（dispatcher）后才会回答；只收不答通常是这里没配。
 >

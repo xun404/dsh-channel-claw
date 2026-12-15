@@ -36,13 +36,13 @@ dsh plugin --profile web add /path/to/dsh-channel/packages/dsh-channel-claw
 
 **Claw tools**：Plugins → Claw tools → `dsh-channel-claw` → configure，页面为页签式布局，五个页签：**Agent 预设**（为管理员 / 普通用户分别选择预设，默认 `claw-admin` / `claw-user`，也可选择“跟随 Bots 页”；管理员 = 机器人所有者 + 命令与权限中的管理员名单；两者各自使用独立会话与上下文）、**思考强度**（按机器人选择模型声明的思考强度，留空跟随模型默认）、**机器人会话**（按机器人分组列出默认 / 管理员 / 普通用户 dispatcher 会话，清除单个、整个机器人或全部会话，等同 `/new`，保留历史日志）、**命令与权限**（特权命令权限、管理员发送者 ID、按命令覆盖）、**空闲压缩**（静默窗口分钟数 / 最小上下文压力 tokens）。使用 Plugins 详情页整列宽度（960px），行式对齐标签与控件，窄屏自动单列、页签可换行，支持键盘左右/Home/End 切换；保存后立即生效（volatile，无需重启）；压缩对所有飞书/微信托管会话生效、不触碰普通 Web 会话；思考强度作用于机器人的 dispatcher（含管理员/普通用户角色会话），原生 Bots 页保持原样。
 
-聊天内可用命令：`/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员）。启用角色预设后，`/whoami` 显示你的角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（管理员与普通用户互不影响）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 `docs/DETAIL.md`。
+聊天内可用命令：`/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员；**管理员名单同时决定谁能使用 `claw-admin` 预设**，只添加可信任的人）。启用角色预设后，`/whoami` 显示你的角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（管理员与普通用户互不影响；`/new`、`/status`、`/compact` 需在该角色会话的主聊天，`/stop` 任意已绑定聊天均可）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 `docs/DETAIL.md`。
 
 ## 开发与检查
 
 ```sh
 pnpm install
-pnpm test            # 64 个离线用例（假 iLink 后端 + 真实 Cordis 挂载）
+pnpm test            # 74 个离线用例（假 iLink 后端 + 真实 Cordis 挂载）
 pnpm check           # 密钥扫描 + 无 OpenClaw 审计 + 测试
 pnpm hooks:install   # 启用 .githooks/pre-commit 密钥扫描
 ```

@@ -80,31 +80,48 @@ and must not touch a live profile, credentials or the network.
   active panel renders, drafts live in the component so tab switches keep edits, and each panel is one card with
   left-aligned identity/description, a right-aligned control and a save/reset footer. The Agent presets tab lists two
   selects per bot (admin/user) from the optional `remote.agentPresets` roster with "Follow Bots page" (`''`) as the
-  first option and preset-id text inputs when the roster is unavailable; default-valued entries are omitted on save so
-  an all-default configuration leaves no override. Styling is one component-owned `<style>` element with `.claw-*`
+  first option and preset-id text inputs only when the roster is unavailable (loading renders a loading row, never
+  fallback inputs; an all-broken/empty roster counts as unavailable); default-valued entries are omitted on save so
+  an all-default configuration leaves no override. A bot without a dispatcher shows a hint with disabled controls;
+  partial session-clear failures (`changed`/`error`) are reported as failures, not counted as cleared. Styling is one
+  component-owned `<style>` element with `.claw-*`
   classes plus Theme CSS variables (the bundle loader has no CSS pipeline); keep selectors namespaced and the layout
   responsive (rows collapse and tabs wrap under 760px). Stable `data-claw-tab`, `data-claw-panel`, `data-claw-bot`,
   `data-claw-session`, `data-claw-clear`, `data-claw-preset-role` and `data-claw-preset-bot` attributes exist so UI
   checks target an exact tab/bot/control/session/action instead of matching text.
 - **Agent presets & role routing** (`dsh-channel-claw/roles.js`, `identity.js`): the bundle patch declares two ordinary
   `@deepseek-ai/dsh-agent-preset` rows (`preset-claw-admin` / `preset-claw-user`, ids `claw-admin` / `claw-user`).
-  `claw-admin` mirrors the built-in `standard` capability set minus Web-profile management tools; `claw-user` mirrors
-  `chat` (safe chat/web/compaction). Role = `createClawIdentity`'s `isAdmin` (bot owner + `commandAdmins`), shared
-  with the command layer so permissions and presets never disagree. `botAdminPreset` / `botUserPreset` are volatile
-  maps keyed by source id: absent → the built-in default, `''` → follow the bot's native Bots-page preset, other value
-  → that preset. Messages are routed by the prepended role listener into `im:dispatcher:<source>:admin|user` hosts
-  owned by `claw-role` (not the native resettable `dispatcher` owner), with composition = bot dispatch
-  provider/model/cwd/restrict + the role preset. When the effective preset equals the native preset (or is missing/
-  broken from `agentPresets`), pass with `next()` so the native dispatcher/answer route handles it; otherwise claim
-  the message after `deliveredTo` idempotency and per-key serialization. The command listener must be registered
-  *after* the role listener so it runs first (Cordis unshifts prepends); for role-routed senders `/new`/`/clear`/
-  `/stop`/`/status`/passthrough commands execute only against that sender's role session in `commands.js`/`roles.js`.
-  Output selection: non-`none` dispatch output → non-`none` native record output (keeps Weixin `weixin-answer`) → Claw
-  fallback renderer `claw-role-answer` (same conservative final-text rules as the Weixin fallback). Role sessions get
+  `claw-admin` mirrors the built-in `standard` capability set minus the Web-profile management tools (plugin
+  manager/market, cordis call, present, document tool); `claw-user` mirrors `chat` (safe chat/web/compaction). Role =
+  `createClawIdentity`'s `isAdmin` (bot owner + `commandAdmins`), shared with the command layer — remember the admin
+  list is also the `claw-admin` (shell/files/subagents) list. `botAdminPreset` / `botUserPreset` are volatile maps
+  keyed by source id: absent → the built-in default (NOT native), `''` → follow the bot's native Bots-page preset,
+  other value → that preset. A configured preset that is missing/broken falls back to the role's built-in preset
+  (warning); if the built-in is unusable too, an admin falls back to native while a normal user fails closed with an
+  explanatory reply and must never be routed to a possibly admin-capable native preset. A delivery failure after a
+  delivery was attempted must not fall back to native either (duplicate risk); only an admin pre-delivery failure may.
+  Messages are routed by the prepended role listener into `im:dispatcher:<source>:admin|user` hosts owned by
+  `claw-role` (not the native resettable `dispatcher` owner), with composition = bot dispatch
+  provider/model/cwd/restrict + the role preset. When the role follows native (explicit `''` or desired equals native
+  preset), pass with `next()`. The command listener must be registered *after* the role listener so it runs first
+  (Cordis unshifts prepends); the native `im-session-commands` plugin also prepends and loader entries mount
+  concurrently, so `index.js` watches `internal/status` and re-prepends both Claw listeners whenever a
+  `session-commands` fiber becomes active — keep that hook, otherwise a native remount puts native commands ahead of
+  the Claw permission gate and role scoping. The role router claims every addressed message the command layer
+  declined, including unknown slash commands (delivered to the role session as model input); skipping
+  `message.command` would leak them into the native dispatcher/native preset. For role-routed senders `/new`,
+  `/clear`, `/status` and passthrough commands require the session's home chat, `/stop` works from any bound chat;
+  a native-following sender on a bot with role sessions in the chat is scoped to the native session key (native
+  `/stop` targets every chat-bound record and native home lookup could pick a role record), mirroring the native
+  row's `allow`/`admins` gate. Role command outcomes are remembered in a bounded in-process receipt map (redelivery
+  replay; `/new`/`/clear` also use a durable native reset operation id). Output selection: explicit non-`none` dispatch
+  output → native record output as-is (including `none`, preserving e.g. Lark; keeps Weixin `weixin-answer`) → Claw
+  fallback renderer `claw-role-answer` only when no native record exists (fresh Weixin bot). Role sessions get
   dispatcher guidance from Claw's own `systemPrompt` section (order 82; native `im:dispatcher` is 81). `botEffort`
   maps role keys back to the source id via `roleSessionInfo`, so effort applies to both role agents; idle compaction
-  covers every hosted session. Keep preset declarations, role defaults and docs in sync; a preset that cannot be
-  resolved must fall back to native rather than break a bot.
+  covers every hosted session. Switching a role back from follow-native after native activity resets the old role
+  session once with `claw-roles:resume` (in-process marker only). Keep preset declarations, role defaults and docs in
+  sync; never let a user-role routing failure escalate to the native preset.
 - **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
   reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
   (verified on a real hosted session). Keep this path if you add other idle maintenance.
@@ -121,14 +138,19 @@ and must not touch a live profile, credentials or the network.
   Read-only commands (`/help`, `/status`, `/whoami`, bare `/effort`) are always allowed; the bot's recorded owner
   counts as an admin. `/effort <level>` validates against `ctx.llm.resolveModelInfo` and persists the `botEffort` map
   through `ctx.configEditor.edit` on this plugin's loader entry (the same profile patch the page writes; it does not
-  nest inside an HMR transaction from a real request context). Never handle unknown commands — pass them to `next()`.
+  nest inside an HMR transaction from a real request context). `commands.js` never handles unknown commands — it
+  passes them to `next()`, after which the role router routes them to the sender's role session (native-following
+  senders keep the native path) so unknown slash commands cannot bypass a restricted preset.
 - **Bot session clearing** (`dsh-channel-claw/sessions.js`): the page lists/clears sessions through an authenticated
   same-origin `ctx.connection.fetch` route (`GET/POST /api/claw-tools/sessions`), not a generated Remote. Each bot's
   `sessions` array covers the native key plus `:admin`/`:user` role records; POST `{}` clears all, `{ sourceId }`
-  clears every session of one bot and `{ sourceId, role }` (`native`/`admin`/`user`) clears one. Clear calls the
-  native `ctx.im.sessions.reset(key, 'claw-tools:clear-sessions', { expectedGeneration })` — the `/new` path — only
-  for dispatcher sessions of current `ctx.imConnector.list()` bots; unknown sources are 404, invalid roles 400 and
-  arbitrary hosted sessions are out of reach. The old session log stays in the session store; bot records,
+  clears every session of one bot and `{ sourceId, role }` (`native`/`admin`/`user`) clears one. An explicitly empty or
+  whitespace `sourceId`/`role` is 400 (`invalid-source`/`invalid-role`), never clear-all; only a body without
+  `sourceId` means every bot. Clear calls the native `ctx.im.sessions.reset(key, 'claw-tools:clear-sessions',
+  { expectedGeneration })` — the `/new` path — only for dispatcher sessions of current `ctx.imConnector.list()` bots;
+  unknown sources are 404 and arbitrary hosted sessions are out of reach. The record-derived source fallback runs
+  only when the connector service is absent/unreadable; a mounted connector returning zero bots lists nothing (stale
+  deleted-bot records must stay unreachable). The old session log stays in the session store; bot records,
   credentials and bindings are untouched. Keep the route inside the connection auth fence and never add a GET side
   effect: list is GET, clear is POST.
 - **Bot reasoning effort** (`dsh-channel-claw`): the native Bots page and IM host never set an effort, so Claw tools
