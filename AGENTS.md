@@ -142,9 +142,20 @@ and must not touch a live profile, credentials or the network.
   conversation (role info only lived in the current record); skip blank logs, logs without an envelope and deleted
   bots. Failures are logged and never fail agent creation/routing; backfill only runs once `sessionTitle` +
   `sessionController` are available (lazy on next open otherwise).
-- **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
-  reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
-  (verified on a real hosted session). Keep this path if you add other idle maintenance.
+- **Agent-scoped services / idle compaction**: preset compositions isolate `compaction` inside the agent context. A
+  Host plugin cannot reach it; invoke the preset's `/compact` command through
+  `ctx.commands.execute(agent, '/compact', [], signal)` (verified on a real hosted session). Keep this path if you add
+  other idle maintenance. The idle watcher only arms on real conversation activity (`user/message` with a source
+  other than `compact-checkpoint`/`runtime-context`, plus `turn/start`/`turn/end`); a compaction checkpoint is
+  synthesized as a `user/message` and must never re-arm the timer, otherwise each idle compaction schedules another
+  one 30 minutes later with no new messages and re-summarises only its previous checkpoint (`summary is not smaller
+  than the shadowed content`). `minTokens` gates the **compactable history** from `tokenMeter.measure(session).nodes`
+  (exclude a leading `system/message` head and the last retained surface node; fall back to `contextPressure` only
+  when `measure` is unavailable), never raw prompt pressure, which includes the fixed system/tools overhead and can
+  stay above the floor after compaction. Skip zero compactable history; busy attempts retry after another window,
+  other failures are logged and wait for the next real activity or a manual `/compact`. DSH `/compact` reports every
+  summary-stage failure as the generic "could not produce a useful summary"; inspect `compaction/end.error` for the
+  real cause (summary not smaller, provider stream timeout, ...).
 - **Answer fallback** (`answer.js`) is a renderer + `im/message` waterfall listener: the listener takes a Weixin
   dispatcher turn, the renderer only fires when the turn produced no self-sent message (tracked via `im/stored` and
   a grace timer). Keep both sides consistent. Claw tools' command listener is prepended, so commands are answered

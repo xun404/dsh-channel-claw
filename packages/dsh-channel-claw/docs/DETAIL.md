@@ -15,9 +15,19 @@ inside that agent's scope — the same idle-maintenance command the interactive 
 from the compacted history, which is short enough to be cached again after its first request.
 
 - Only hosted IM sessions are touched; ordinary Web sessions are never compacted.
-- Any durable activity (user message, turn, step) restarts the idle window.
-- A running agent is never interrupted: a busy attempt is deferred by another window.
-- Context pressure below the minimum is left alone (summarising a tiny history costs more than it saves).
+- Real conversation activity restarts the idle window: an IM/user `user/message`, `turn/start` or `turn/end`. The
+  replacement `user/message` events `/compact` synthesizes (`source.kind: 'compact-checkpoint'`) and per-turn
+  `runtime-context` snapshots are **not** activity — otherwise a successful idle compaction would schedule itself
+  again 30 minutes later with no new conversation and re-summarise only its own checkpoint, which fails whenever the
+  new summary is not smaller than the shadowed checkpoint (`summary is not smaller than the shadowed content`).
+- A running agent is never interrupted: a busy attempt is deferred by another window. Other failures (a summary that
+  cannot shrink, a provider stream timeout) are logged and wait for the next real activity or manual `/compact`.
+- Compaction runs only when the **compactable history** reaches `minTokens` (default 8000): the current surface minus
+  a leading system prompt and the one retained tail node — the range DSH manual/idle compaction actually shadows
+  (`selectCompactableRange(..., 0)`). Raw prompt pressure (`contextPressure`) includes the large fixed system/tool
+  overhead and can stay high after compaction, so it would trigger repeated re-summaries of a tiny checkpoint; the
+  token meter's `measure()` surface nodes give the real compactable size (with `contextPressure` as fallback when
+  `measure` is unavailable). A session with zero compactable history is skipped even below the threshold.
 - Both settings are live: saving the configuration page re-arms every timer immediately, without restarting the plugin.
 
 ### 2. Bot model reasoning effort
@@ -288,7 +298,7 @@ Open **Plugins → Claw tools → dsh-channel-claw → configure**, then use the
 | Field | Default | Meaning |
 |---|---|---|
 | Idle window (minutes) | 30 | Quiet time with no new activity before compaction runs. |
-| Minimum context pressure (tokens) | 8000 | Sessions below this pressure are skipped. |
+| Minimum compactable history (tokens) | 8000 | Sessions whose compactable history (surface minus system prompt and retained last node) is below this value are skipped. |
 
 **Bot model (reasoning effort)**
 
@@ -322,6 +332,13 @@ overrides are serialized. Resetting clears the override and restores the default
 - Compaction needs the session's agent to be live and idle. A session whose agent was disposed is compacted on its next
   idle window after a message reopens it, not while cold.
 - A session whose preset composes no `/compact` command is skipped and logged.
+- A failed idle compaction is not retried immediately: DSH `/compact` maps every summary-stage failure to the generic
+  "could not produce a useful summary" result, while the real cause is recorded in `compaction/end.error` (for
+  example a summary that is not smaller than the shadowed span, or a provider stream timeout such as
+  `pi-ai stream idle timeout after 300000ms`). Claw logs the result and waits for the next real message, which re-arms
+  the idle timer; a manual `/compact` is the operator's retry. The idle watcher also re-arms live sessions when the
+  plugin mounts or its timer settings change, but the compactable-history floor still prevents re-summarising a
+  session whose only content is its previous checkpoint.
 - Effort applies to a bot's **dispatcher** session (`im:dispatcher:<source id>`); task or one-shot hosted sessions are
   not touched.
 - The effort must be advertised by the model; the Host validates against the live model catalog and skips unsupported
