@@ -51,6 +51,13 @@
  * `@deepseek-ai/dsh-agent-preset` rows; a bot's map entry may be set to `''` to follow that bot's native Bots-page
  * preset for the role, or to another preset id from the roster.
  *
+ * Claw tools also gives IM dispatcher conversations a readable **sidebar title** (`./titles.js`): DSH's session-title
+ * service only auto-titles `user/message` events whose source is `{kind:'user'}`, while IM deliveries are
+ * `{kind:'im', form:'relay'}`, so Feishu/Weixin sessions (native and role) would otherwise stay "未命名". Claw tools
+ * fills untitled connector dispatcher sessions with `<bot> · 管理员|普通用户` (native: bot label) through
+ * `sessionTitle.rename`, never overwriting an existing title; cold untitled sessions are backfilled once through the
+ * optional `sessionController` without opening already-titled sessions.
+ *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
  *   never touched.
@@ -70,6 +77,7 @@ import { createClawCommands } from './commands.js'
 import { createClawIdentity } from './identity.js'
 import { createClawRoleOutput, createClawRoles, ROLE_PROMPT_SECTION, roleSessionInfo } from './roles.js'
 import { SESSIONS_PATH, createClawSessionRoutes } from './sessions.js'
+import { createClawTitles } from './titles.js'
 
 /** Default idle window: 30 minutes without any message. */
 export const DEFAULT_IDLE_MS = 30 * 60 * 1000
@@ -443,6 +451,7 @@ export function apply(ctx, config = {}) {
   const identity = createClawIdentity(ctx, config)
   const roles = createClawRoles(ctx, config, { identity })
   const clawCommands = createClawCommands(ctx, config, { identity, roles })
+  const titles = createClawTitles(ctx)
   let roleListener
   let commandListener
   const unmountMessageListeners = () => {
@@ -520,6 +529,16 @@ export function apply(ctx, config = {}) {
       clear(agent.session.id)
       appliedEfforts.delete(agent.session.id)
     }),
+    // Fill the sidebar title of a newly opened dispatcher agent (native or role) when its session has none yet.
+    // IM deliveries are `im/relay` messages, which the session-title service never auto-titles; an existing title
+    // (user rename / automatic) is preserved by titles.js. Errors never fail agent creation.
+    ctx.on('agent/created', ({ agent }) => {
+      try {
+        titles.titleAgent(agent)
+      } catch (error) {
+        ctx.logger.warn(`dsh-channel-claw: session title hook failed for ${agent?.session?.id}: ${String(error)}`)
+      }
+    }),
     // Apply the bot's configured thinking level to a newly opened dispatcher agent before its first turn. The
     // listener is serial and awaited by the agent registry, so `select` lands before any request is prepared; an
     // error here must never fail agent creation (the native host owns creation), hence the catch.
@@ -560,6 +579,45 @@ export function apply(ctx, config = {}) {
     if (hosted(agent.session.id)) schedule(agent.session.id)
   }
   void refreshLiveEfforts()
+
+  // Existing dispatcher sessions (created before this feature, or by another path) get their sidebar titles once the
+  // web session services are ready: live agents are titled directly, and cold untitled sessions are resolved for the
+  // title append only (the controller's list tells which already have a title, so titled conversations are not
+  // reopened). A composition without sessionController/sessionTitle simply keeps the agent/created hook.
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['sessionTitle', 'sessionController'], (scope) => {
+        scope.effect(() => {
+          let cancelled = false
+          const timer = setTimeout(() => {
+            if (cancelled) return
+            void (async () => {
+              try {
+                const live = titles.titleLiveAgents()
+                const backfilled = await titles.backfill(scope.get('sessionController'))
+                const changed = live.renamed + backfilled.renamed
+                const errors = live.errors + backfilled.errors
+                if (changed > 0 || errors > 0) {
+                  ctx.logger.info(
+                    `dsh-channel-claw: session titles updated (live=${live.renamed}, backfilled=${backfilled.renamed}, `
+                    + `resolved=${backfilled.resolved}, titled=${backfilled.titled}, skipped=${backfilled.skipped}, errors=${errors})`,
+                  )
+                }
+              } catch (error) {
+                ctx.logger.warn(`dsh-channel-claw: session title backfill failed: ${String(error)}`)
+              }
+            })()
+          }, 400)
+          return () => {
+            cancelled = true
+            clearTimeout(timer)
+          }
+        }, 'dsh-channel-claw: session title backfill')
+      })
+    } catch (error) {
+      ctx.logger.warn(`dsh-channel-claw: session title backfill unavailable: ${String(error)}`)
+    }
+  }
 
   // The row ships its own configuration page, so no schema-generated page applies to it.
   if (typeof ctx.inject === 'function') {

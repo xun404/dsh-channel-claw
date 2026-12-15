@@ -1,7 +1,7 @@
 {
   "name": "@dsh-channel/dsh-channel-claw",
   "version": "0.1.0",
-  "description": "dsh-channel-claw: Claw tools for IM bots (idle compaction, role Agent presets, reasoning effort, commands/permissions, session clearing)",
+  "description": "dsh-channel-claw: Claw tools for IM bots (idle compaction, role Agent presets, sidebar session titles, reasoning effort, commands/permissions, session clearing)",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -17,6 +17,7 @@
     "roles.js",
     "commands.js",
     "sessions.js",
+    "titles.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

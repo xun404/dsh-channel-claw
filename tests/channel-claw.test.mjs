@@ -44,7 +44,7 @@ const DISPATCH_COMPOSITION = {
  * `sessions` overrides the default hosted-session record per session id (for dispatcher-key/composition variants);
  * `llm` is returned by `ctx.get('llm')` and is where capability validation reads the advertised levels.
  */
-function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm } = {}) {
+function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm, sessionTitle, imConnector } = {}) {
   const listeners = new Map()
   const listenerOptions = []
   const calls = { compact: [], created: [], disposed: [] }
@@ -78,6 +78,8 @@ function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm } = {
         return { contextPressure: () => ({ pressureTokens: pressure }) }
       }
       if (name === 'llm') return llm
+      if (name === 'sessionTitle') return sessionTitle
+      if (name === 'imConnector') return imConnector
       return undefined
     },
     logger: { info() {}, warn() {} },
@@ -472,6 +474,36 @@ test('re-prepends the command and role listeners when native session-commands be
   emit('internal/status', { state: 2, runtime: { name: 'other-plugin' } }, 0)
   emit('internal/status', { state: 1, runtime: { name: 'session-commands' } }, 2)
   assert.equal(prepended().length, 4)
+  dispose()
+})
+
+test('titles a newly created dispatcher agent through sessionTitle and never overwrites an existing title', async () => {
+  const renames = []
+  const titles = new Map()
+  const sessionTitle = {
+    get: session => titles.get(session.id),
+    rename: (session, title) => {
+      renames.push({ sessionId: session.id, title })
+      titles.set(session.id, { title, source: { kind: 'user' } })
+    },
+  }
+  const bot = { id: 'bot-1', label: '羊副市长-Wechat', platform: 'weixin' }
+  const imConnector = { list: () => [bot], get: id => (id === 'bot-1' ? bot : undefined) }
+  const { ctx, agents, emit } = setup({
+    sessions: { 'sess-im': { key: 'im:dispatcher:im-connector:bot-1', sessionId: 'sess-im' } },
+    sessionTitle,
+    imConnector,
+  })
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000 })
+  const agent = { session: { id: 'sess-im', header: { id: 'sess-im' } } }
+  agents.set('sess-im', agent)
+  emit('agent/created', { agent })
+  await settle()
+  assert.deepEqual(renames, [{ sessionId: 'sess-im', title: '羊副市长-Wechat' }])
+  // A second agent/created (or any later open) sees the title and leaves it alone.
+  emit('agent/created', { agent })
+  await settle()
+  assert.equal(renames.length, 1)
   dispose()
 })
 
