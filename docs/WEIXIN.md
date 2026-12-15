@@ -19,6 +19,7 @@
 4. 在微信里给机器人发消息；Agent 通过 `im_reply` / `im_send` / `im_send_file` 回答。
 5. 聊天内可用 `/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/new`、`/clear`、`/stop`、`/compact`。其中 `/whoami`、`/effort`（设置/恢复）与增强版 `/help` 由 Claw tools 提供；特权命令权限、管理员名单与按命令覆盖在 **Plugins → Claw tools → 命令与权限** 配置（默认与原生一致为所有人可执行，机器人所有者自动视为管理员）。
 6. 角色 Agent 预设（Claw tools 默认启用）：管理员（所有者 + 管理员名单）进入 `claw-admin` 预设的独立会话，普通用户进入 `claw-user` 预设的独立会话；可在 **Plugins → Claw tools → Agent 预设** 为每个机器人分别改选其它预设或“跟随 Bots 页”。`/whoami` 会显示当前角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（`/new`、`/status`、`/compact` 需在主聊天，`/stop` 任意已绑定聊天均可）。管理员名单同时决定谁获得 `claw-admin`（shell/文件/子代理）工具，请只添加可信任的人。
+7. 侧栏会话标题：Claw tools 会为飞书/微信会话补上可读标题（默认会话为机器人名，如 `羊副市长-Wechat`；角色会话追加 `· 管理员` / `· 普通用户`），已有标题不会被覆盖；旧的会话日志在插件启动后自动补齐，新会话在首次打开时命名。
 
 > 机器人只有在 Bots 页配置了回答 Agent（dispatcher）后才会回答；只收不答通常是这里没配。
 >
@@ -35,7 +36,7 @@
 - token 失效（`errcode -14`）时机器人停止，Bots 页可感知；用 **Replace secret** 重新扫码恢复。
 - 单进程独占 `$DSH_HOME`（官方 IM 限制）：不要同时运行两个 DSH 进程使用同一份数据。
 - 媒体使用 AES-128-ECB 加密上传/下载；单个媒体默认上限 10 MiB。
-- 角色 Agent 预设、空闲自动压缩、机器人思考强度、命令权限与“机器人会话一键清除”属于独立的 Claw tools Bundle（见 [packages/dsh-channel-claw/docs/DETAIL.md](../packages/dsh-channel-claw/docs/DETAIL.md)），飞书/微信托管会话都生效，微信通道本身不依赖它。会话清除可在 **Plugins → Claw tools → 机器人会话** 按默认 / 管理员 / 普通用户会话操作（等同聊天内 `/new`；保留历史日志，不改动机器人配置与登录状态）。
+- 角色 Agent 预设、侧栏会话标题、空闲自动压缩、机器人思考强度、命令权限与“机器人会话一键清除”属于独立的 Claw tools Bundle（见 [packages/dsh-channel-claw/docs/DETAIL.md](../packages/dsh-channel-claw/docs/DETAIL.md)），飞书/微信托管会话都生效，微信通道本身不依赖它。会话清除可在 **Plugins → Claw tools → 机器人会话** 按默认 / 管理员 / 普通用户会话操作（等同聊天内 `/new`；保留历史日志，不改动机器人配置与登录状态）。
 
 ## 与参考项目（openclaw-weixin）的功能对照
 

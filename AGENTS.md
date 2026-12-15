@@ -9,9 +9,9 @@ Two **independent** DeepSeek Harness (DSH) bundles built on the official IM subs
 - **`@dsh-channel/dsh-weixin`** (`packages/dsh-weixin` + adapter/connector packages): the `weixin` platform of the
   official Bots page. It owns only the Weixin channel.
 - **`@dsh-channel/dsh-channel-claw`** (`packages/dsh-channel-claw`): **Claw tools**, a toolkit that works alongside
-  bots. Today it contains role-based Agent presets (independent admin and normal-user sessions), idle context
-  compaction of hosted IM sessions, per-bot model reasoning effort, extended chat commands with configurable
-  permissions, and one-click clearing of bot dispatcher sessions; future bot tooling and settings belong here as
+  bots. Today it contains role-based Agent presets (independent admin and normal-user sessions), readable sidebar
+  titles for IM dispatcher conversations, idle context compaction of hosted IM sessions, per-bot model reasoning
+  effort, extended chat commands with configurable permissions, and one-click clearing of bot dispatcher sessions; future bot tooling and settings belong here as
   additional sections/rows. It is independent of any channel and works for every connector platform (Feishu,
   Weixin, …).
 
@@ -28,7 +28,8 @@ packages/im-adapter-weixin/     iLink protocol adapter (long poll, send, CDN, de
 packages/im-connector-weixin/   weixin platform: provision/readiness/answer renderer + platform registration
 packages/dsh-weixin/            installable bundle (row im-connector-weixin, locale/icon/detail)
 packages/dsh-channel-claw/      installable bundle: Host plugin (index.js), role router (roles.js), identity (identity.js),
-                                commands, sessions, config page (client.js), patch (rows + two presets), docs
+                                session titles (titles.js), commands, sessions, config page (client.js), patch
+                                (rows + two presets), docs
 tests/                          offline test suite (fake iLink, real Cordis mount, renderer, claw watcher)
 docs/                           PLAN.md, WEIXIN.md
 .dsh/skills/                    vendored official DSH skills (dsh-doc, dsh-upgrade-plugin); see below
@@ -122,6 +123,19 @@ and must not touch a live profile, credentials or the network.
   covers every hosted session. Switching a role back from follow-native after native activity resets the old role
   session once with `claw-roles:resume` (in-process marker only). Keep preset declarations, role defaults and docs in
   sync; never let a user-role routing failure escalate to the native preset.
+- **Session titles** (`dsh-channel-claw/titles.js`): DSH auto-titles only `user/message` events with `source.kind ===
+  'user'`; IM relay deliveries use `{kind:'im', form:'relay'}` and would stay `未命名`. Claw tools fills untitled
+  connector dispatcher sessions via the public `sessionTitle.rename()` API (`user` source, pins the title): live agents
+  on `agent/created` and at mount; cold sessions through the optional `sessionController` — `list` tells which already
+  have a title so titled conversations are not reopened, and only untitled ones are resolved for the log-only title
+  append (no turn/model request). Never overwrite an existing title (user rename, automatic provider or another
+  plugin); ignore Web sessions, subagents, tasks and one-shots. Title shape: `<bot label>` / `<bot label> · 管理员` /
+  `<bot label> · 普通用户`; prefix `<platform> · ` (`飞书`/`微信`/`QQ`) only when the label does not already name the
+  platform. Backfill also titles orphaned untitled non-blank `im-*` session logs whose `im_sessions` record was reset:
+  read the first `<im-chat key="…" source="…">` envelope, map `source` to the current connector bot, and title as that
+  bot's native conversation (role info only lived in the current record); skip blank logs, logs without an envelope
+  and deleted bots. Failures are logged and never fail agent creation/routing; backfill only runs once
+  `sessionTitle` + `sessionController` are available (lazy on next open otherwise).
 - **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
   reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
   (verified on a real hosted session). Keep this path if you add other idle maintenance.
