@@ -9,9 +9,9 @@ Two **independent** DeepSeek Harness (DSH) bundles built on the official IM subs
 - **`@dsh-channel/dsh-weixin`** (`packages/dsh-weixin` + adapter/connector packages): the `weixin` platform of the
   official Bots page. It owns only the Weixin channel.
 - **`@dsh-channel/dsh-channel-claw`** (`packages/dsh-channel-claw`): **Claw tools**, a toolkit that works alongside
-  bots. Today it contains idle context compaction of hosted IM sessions and per-bot model reasoning effort; future
-  bot tooling and settings belong here as additional sections/rows. It is independent of any channel and works for
-  every connector platform (Feishu, Weixin, …).
+  bots. Today it contains idle context compaction of hosted IM sessions, per-bot model reasoning effort, and
+  extended chat commands with configurable permissions; future bot tooling and settings belong here as additional
+  sections/rows. It is independent of any channel and works for every connector platform (Feishu, Weixin, …).
 
 Do not couple the two bundles. Claw tools may use the IM host, live agents and command runtime, but Weixin must not
 depend on Claw tools and Claw tools must not import Weixin code.
@@ -78,7 +78,18 @@ and must not touch a live profile, credentials or the network.
   (verified on a real hosted session). Keep this path if you add other idle maintenance.
 - **Answer fallback** (`answer.js`) is a renderer + `im/message` waterfall listener: the listener takes a Weixin
   dispatcher turn, the renderer only fires when the turn produced no self-sent message (tracked via `im/stored` and
-  a grace timer). Keep both sides consistent.
+  a grace timer). Keep both sides consistent. Claw tools' command listener is prepended, so commands are answered
+  before the answer router and never reach the dispatcher as model input.
+- **Chat commands & permissions** (`dsh-channel-claw/commands.js`): the official `im-session-commands` plugin owns
+  `/stop`, `/clear`, `/new`, `/status`, `/help` and passthrough commands. Claw tools registers a **prepended**
+  `im/message` listener *after* the native one so it runs before it: it answers `/whoami`, `/effort [level|default]`
+  and an extended `/help`, gates privileged commands (`/stop`, `/clear`, `/new`, configured passthrough names read
+  read-only from the native row, and `/effort <level>`) using volatile `commandAccess`/`commandAdmins`/`commandRules`,
+  and forwards allowed native commands with `next()` so the native plugin keeps execution and durable receipts.
+  Read-only commands (`/help`, `/status`, `/whoami`, bare `/effort`) are always allowed; the bot's recorded owner
+  counts as an admin. `/effort <level>` validates against `ctx.llm.resolveModelInfo` and persists the `botEffort` map
+  through `ctx.configEditor.edit` on this plugin's loader entry (the same profile patch the page writes; it does not
+  nest inside an HMR transaction from a real request context). Never handle unknown commands — pass them to `next()`.
 - **Bot reasoning effort** (`dsh-channel-claw`): the native Bots page and IM host never set an effort, so Claw tools
   hooks `agent/created` (serial, before the first request), the plugin mount, and `loader/volatile-update`; it reads
   the bot's dispatcher record from `ctx.im.sessions.of(sessionId)` (key `im:dispatcher:<source id>`), validates the

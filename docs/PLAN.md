@@ -430,6 +430,7 @@ ctx.effect(() => ctx.imConnector.registerPlatform({
 - **Claw tools**（独立 Bundle `@dsh-channel/dsh-channel-claw`）：与机器人协作的工具集。当前包含：
   - **空闲自动压缩**：跟踪所有 IM 托管会话，静默窗口（默认 30 分钟）后在该 Agent 作用域执行 `/compact`，`busy` 顺延，低于最小上下文压力（默认 8000 tokens）跳过；`idleMs`/`minTokens` 为 volatile 配置。
   - **机器人模型思考强度**（按机器人设置，原生 Bots 页/IM 插件零改动）：`botEffort` volatile 映射（key 为 IM source id）；在 `agent/created`、插件挂载与 `loader/volatile-update` 时读取 dispatcher 的 `provider/model`，用 `ctx.llm.resolveModelInfo` 校验级别后调用 `agent.model.select({provider, model, reasoningEffort})`；尊重手动切换的模型路由，清空时只回退本插件在当前进程内设置过的级别；配置页通过 `remote.imConnector` 列出机器人、`remote.models` 目录列出模型声明的思考强度（Low/High/Max）。
+  - **内建聊天命令与权限**：Claw tools 以 `prepend` 的 `im/message` 监听器挂在原生 `im-session-commands` 之前（不替换原生）：新增 `/whoami`（发送者/聊天/机器人身份与权限）、`/effort [级别|default]`（查看/设置/恢复机器人思考强度，经 `ctx.configEditor` 写入 `botEffort` 并实时生效）、增强版 `/help`（完整命令与权限标记）；对 `/stop`、`/new`、`/clear`、原生配置的 passthrough（默认 `/compact`）及 `/effort <级别>` 施加可配置权限（`commandAccess`、`commandAdmins`、`commandRules`）；只读命令始终开放；机器人所有者自动为管理员；放行的原生命令经 `next()` 交还原生插件执行与回执；未知命令原样透传。
   - 后续机器人相关工具与配置在此扩展。
 - **独立配置页**（取代 6.2 的“每通道配置页”设想，按“插件自己的配置页”落地）：`plugins.row.config`，key `@dsh-channel/dsh-channel-claw#dsh-channel-claw`，读取 Host 表单快照（`state`/`mutate`），支持保存/覆盖标记/恢复默认；`settings.configure({auto:false})` 关闭自动生成页。实测保存写入 profile 的 `cordis.patch.yml` 并即时生效，重置清除覆盖。
 - **仓库工程化**：GitHub 仓库 `xun404/dsh-channel-claw`（main）；加固 `.gitignore`；`scripts/check-secrets.mjs`（pre-commit + CI，路径与高置信特征扫描）；`scripts/audit-no-openclaw.mjs`（CI 禁止 OpenClaw import/依赖）；`.github/workflows/ci.yml`；`AGENTS.md`、精简版 `README.md` + `docs/WEIXIN.md`；内置官方 DSH 开发 skill（`.dsh/skills/dsh-doc`、`dsh-upgrade-plugin`，`scripts/sync-dsh-skills.mjs` 可刷新）；全部源码模块补充“为什么这样设计”的注释。
@@ -442,13 +443,17 @@ ctx.effect(() => ctx.imConnector.registerPlatform({
 | 密钥扫描 / 无 OpenClaw 审计 | 干净（pre-commit 与 CI 同脚本） |
 | 真实微信收发 | 用户消息入库、Agent 经 `im_reply` 回复成功；会话 `output` 为 `weixin-answer` |
 | 空闲压缩真实路径 | 对真实微信托管会话执行 `/compact`：`Compacted 28 history items (~2538 tokens)`；会话日志含 `command/run`、`compaction/start|summary|end`、`command/done` |
+| 命令权限配置页实测（无头 Chromium） | 页面显示三组配置；将特权权限设为仅管理员、管理员名单填 owner 与 `weixin:test-admin`、`/compact` 覆盖为所有人后保存 → 三个权限字段显示覆盖徽标、`settings.describe` 的 `value/user` 与 profile patch 更新；点击“恢复默认权限”后权限字段回到 `all`/`[]`/`{}`、徽标消失、`botEffort: max` 保持不变 |
 | 配置页实测（无头 Chromium） | Plugins → Claw tools → configure：改 `2` 分钟/`9000` tokens 保存 → 页面显示已保存与覆盖徽标，`settings.describe` 的 `value/user` 与 profile patch 均更新；恢复默认后 `user` 清空、patch 覆盖移除 |
 | 思考强度配置页实测（无头 Chromium） | 页面从 Bots 页读到两个机器人（lark/weixin），按模型目录显示 Low/High/Max；把 Weixin 机器人设为 High 保存 → `settings.describe.user` 仅 `botEffort` 一项，profile patch 仅写 `botEffort`；清除后 `user` 为空、patch 覆盖移除、徽标消失 |
+| 命令与权限实测（真实 `ctx.waterfall('im/message')`，Weixin 真实 source/会话，假 sender 与回复采集） | 权限模式 `admins`+空名单时：陌生人 `/whoami` 显示“仅管理员与机器人所有者；你不是管理员”；`/help` 带“（需管理员）”标记；`/stop`、`/compact`、`/effort high` 均由 `claw-commands` 直接拒绝（未到达原生，证明前置顺序）；`/status` 由原生 `session-commands` 返回真实会话信息；`/effort` 查看显示 `max（已覆盖）` 与可用 `low / high / max`；机器人所有者（自动管理员）的 `/whoami` 为管理员、`/stop` 交原生返回“没有正在运行的会话。”；所有者 `/effort high` 使配置与在线 Agent 变为 `high`，`/effort max` 恢复 `max`（配置与 Agent 均确认） |
 | 思考强度真实生效（诊断插件打开 Weixin dispatcher 会话） | 打开会话 Agent 后 `agent.model.current()` = `{provider:'opencode-go', model:'deepseek-v4.1-flash', reasoningEffort:'high'}`；会话进行中把配置改为 `low` → 实时变为 `low`；恢复默认后回退为无显式 effort。会话日志确认 3 条 `model/selection`（high → low → 无 effort） |
 
 ### 12.3 未验证 / 边界
 
 - 自动应答兜底的“模型漏调 `im_reply`”场景与 30 分钟空闲计时器依赖真实用户消息触发，尚未做时限内的端到端观测；命令路径与定时逻辑已分别实机/单测验证，配置页可把窗口改短后验证。
 - 思考强度的实时生效通过“打开真实 dispatcher Agent + 会话进行中改配置”验证了 `agent.model.select` 写入与实时切换；未在真实下一轮模型请求的 `request/header` 中核对实际发送的 `reasoningEffort`（需真实消息触发，可在下一条微信消息后查看会话日志确认）。
+- 命令层通过真实 `ctx.waterfall('im/message')` 与真实 Weixin source/会话验证了前置顺序、拒绝、放行、`/whoami`、`/help`、`/effort`（含配置写入与在线 Agent 切换）与权限配置页；尚未由真实微信用户消息触发一次端到端聊天回复（可在微信里发 `/whoami`、`/help`、`/effort` 验证展示与投递）。诊断用的假消息键会在 `im_session_commands` 留下少量 `/status`、`/stop` 回执（按保留期自动清理）。
+- `/effort <level>` 写入配置经由 `ctx.configEditor.edit`，在真实 HTTP 请求上下文中验证成功；若在 HMR 事务内调用会报 “HMR transactions cannot be nested”，正常聊天消息路径不在该上下文中。
 - 飞书通道复用官方 `dsh-im-bundle`，未在本仓库内实现，也未做端到端验证。
 - group 聊天的出站引用与多 bot 并发仅按协议/官方 connector 行为推演与单测覆盖。

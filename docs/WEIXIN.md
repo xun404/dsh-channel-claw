@@ -17,7 +17,7 @@
 2. 连接方式选 **Scan QR code**：页面显示微信登录二维码，手机微信扫码并在手机上确认。也可选 **Use existing credentials**，填入已有的 `ilink_bot_id`（App ID）与 bot token（Secret）。
 3. 创建后点 **Check setup** 确认 token 有效（`ready`）。
 4. 在微信里给机器人发消息；Agent 通过 `im_reply` / `im_send` / `im_send_file` 回答。
-5. 聊天内可用 `/help`、`/status`、`/new`、`/clear`、`/stop`、`/compact`。
+5. 聊天内可用 `/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/new`、`/clear`、`/stop`、`/compact`。其中 `/whoami`、`/effort`（设置/恢复）与增强版 `/help` 由 Claw tools 提供；特权命令权限、管理员名单与按命令覆盖在 **Plugins → Claw tools → 命令与权限** 配置（默认与原生一致为所有人可执行，机器人所有者自动视为管理员）。
 
 > 机器人只有在 Bots 页配置了回答 Agent（dispatcher）后才会回答；只收不答通常是这里没配。
 >
@@ -51,7 +51,7 @@
 | 引用消息 | ✅ | 入站渲染引用摘要；出站不带引用（平台 sendmessage 无引用字段） |
 | 输入中提示 | ✅ | ✅（尽力而为） |
 | 多机器人/多账号 | ✅ | ✅（官方 connector 每 bot 一实例） |
-| 会话指令 | openclaw 自有 | ✅ `/stop` `/new` `/clear` `/status` `/help` `/compact` |
+| 会话指令 | openclaw 自有 | ✅ `/stop` `/new` `/clear` `/status` `/compact` + Claw tools 扩展 `/whoami` `/effort` `/help`（权限可配） |
 | 空闲自动压缩上下文 | ❌ | ✅（Claw tools 新增；经真实微信会话的 `/compact` 路径验证） |
 
 ## 排障
