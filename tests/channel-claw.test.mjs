@@ -240,6 +240,15 @@ test('the row configuration exposes both fields as live (volatile) settings', ()
   assert.deepEqual(value.commandAdmins.get(), [])
   assert.equal(typeof value.commandRules?.get, 'function', 'commandRules must be volatile')
   assert.deepEqual(value.commandRules.get(), {})
+  // Role Agent preset maps are volatile too and default to empty: an absent entry resolves to the bundle presets
+  // claw-admin / claw-user in roles.js, while an explicit '' follows the bot's Bots-page preset.
+  assert.equal(typeof value.botAdminPreset?.get, 'function', 'botAdminPreset must be volatile')
+  assert.equal(typeof value.botUserPreset?.get, 'function', 'botUserPreset must be volatile')
+  assert.deepEqual(value.botAdminPreset.get(), {})
+  assert.deepEqual(value.botUserPreset.get(), {})
+  assert.deepEqual(Config({ botAdminPreset: { 'im-connector:bot-1': 'standard' } }).botAdminPreset.get(), { 'im-connector:bot-1': 'standard' })
+  assert.deepEqual(Config({ botUserPreset: { 'im-connector:bot-1': '' } }).botUserPreset.get(), { 'im-connector:bot-1': '' })
+  assert.throws(() => Config({ botAdminPreset: { 'im-connector:bot-1': 5 } }))
   assert.throws(() => Config({ commandAccess: 'everyone' }))
   // Defaults stay bounded: a window under one second is rejected.
   assert.throws(() => Config({ idleMs: 10 }))
@@ -386,6 +395,30 @@ test('applies a live effort change to open agents and clears only an effort it a
   dispose()
 })
 
+test('applies a bot effort to its independent admin and user role sessions too', async () => {
+  const { service } = fakeLlm()
+  const { ctx, agents, emit } = setup({
+    sessions: {
+      'sess-role-admin': { key: 'im:dispatcher:im-connector:bot-1:admin', composition: DISPATCH_COMPOSITION },
+      'sess-role-user': { key: 'im:dispatcher:im-connector:bot-1:user', composition: DISPATCH_COMPOSITION },
+    },
+    llm: service,
+  })
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000, botEffort: { 'im-connector:bot-1': 'high' } })
+  const admin = makeEffortAgent('sess-role-admin')
+  const user = makeEffortAgent('sess-role-user')
+  agents.set('sess-role-admin', admin)
+  agents.set('sess-role-user', user)
+  emit('agent/created', { agent: admin })
+  emit('agent/created', { agent: user })
+  await settle()
+  // `roleSessionInfo` maps both `:admin` and `:user` keys back to the bot source id, so one botEffort entry applies
+  // to every role agent the bot opens.
+  assert.equal(admin.selection.reasoningEffort, 'high')
+  assert.equal(user.selection.reasoningEffort, 'high')
+  dispose()
+})
+
 test('a manual level equal to the configured value is not claimed or cleared by the plugin', async () => {
   const { service } = fakeLlm()
   const { ctx, agents, emit } = setup({
@@ -413,12 +446,14 @@ test('a manual level equal to the configured value is not claimed or cleared by 
 })
 
 
-test('mounts the chat-command layer as a prepended im/message listener and disposes it with the plugin', async () => {
+test('mounts the role router and command layer as prepended im/message listeners and disposes both with the plugin', async () => {
   const { ctx, listenerOptions } = setup()
   const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000 })
-  const command = listenerOptions.find(entry => entry.name === 'im/message')
-  assert.ok(command !== undefined, 'the plugin must register an im/message listener')
-  assert.deepEqual(command.options, { prepend: true }, 'it must run before the native session-commands listener')
-  // The listener is removed when the plugin stops (the fake context tracks it in its disposer closure).
+  // Registration order is role router first, command layer second: Cordis unshifts prepended listeners, so the
+  // command layer ends up in front and commands are answered/gated before role routing.
+  const messageListeners = listenerOptions.filter(entry => entry.name === 'im/message')
+  assert.equal(messageListeners.length, 2, 'the plugin must register the role router and the command layer')
+  assert.deepEqual(messageListeners.map(entry => entry.options), [{ prepend: true }, { prepend: true }])
+  // The listeners are removed when the plugin stops (the fake context tracks them in its disposer closure).
   dispose()
 })

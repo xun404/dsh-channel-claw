@@ -20,6 +20,11 @@
  *   the native plugin's rule for `/status` and `/help`. The policy is a default mode (`commandAccess`: `all` or
  *   `admins`), an admin sender list (`commandAdmins`) and optional per-command overrides (`commandRules`), all
  *   editable live on the Claw tools configuration page.
+ * - **Honours role sessions.** When the role-preset router (`roles.js`) routes the sender's messages into an
+ *   independent admin/user session, the same routed commands execute against the sender's own role session instead
+ *   of the native chat-wide lookup: `/new` and `/clear` reset only that role's session, `/stop` stops only that
+ *   role's live agent, `/status` reports it, and passthrough commands such as `/compact` run against its agent.
+ *   Without role routing (a role following the native preset) the native plugin keeps handling them as before.
  *
  * Design notes:
  * - **Additive, never a replacement.** Only messages that are an addressed slash command are inspected. Native
@@ -43,6 +48,8 @@
  *
  * @module @dsh-channel/dsh-channel-claw/commands
  */
+
+import { createClawIdentity, errorText, readString, readStringMap } from './identity.js'
 
 /** Outcome attribution of replies produced by this layer. */
 export const CLAW_COMMAND_BY = 'claw-commands'
@@ -71,43 +78,9 @@ export const GUARDED_COMMANDS = ['stop', 'clear', 'new', 'compact', 'effort']
 /** Denied reply; same Chinese wording as the native plugin so users see one consistent message. */
 export const DENIED_REPLY = '你没有权限执行这个命令。'
 
-/** Read one volatile config reference or a plain value (tests pass plain values). */
-function readValue(field, fallback) {
-  const value = field !== null && typeof field === 'object' && typeof field.get === 'function' ? field.get() : field
-  return value === undefined ? fallback : value
-}
-
-/** Read a string config field with a fallback. */
-function readString(field, fallback) {
-  const value = readValue(field, fallback)
-  return typeof value === 'string' ? value : fallback
-}
-
 /** Read the `commandAccess` mode, accepting only `'all'`/`'admins'`. */
 function readAccess(field) {
   return readString(field, 'all') === 'admins' ? 'admins' : 'all'
-}
-
-/** Read a trimmed, non-empty string list. */
-function readStringArray(field) {
-  const value = readValue(field, [])
-  return Array.isArray(value) ? value.filter(entry => typeof entry === 'string').map(entry => entry.trim()).filter(Boolean) : []
-}
-
-/** Read a plain string map. */
-function readStringMap(field) {
-  const value = readValue(field, {})
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
-  const result = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (typeof entry === 'string') result[key] = entry.trim()
-  }
-  return result
-}
-
-/** Error text of an unknown thrown value. */
-function errorText(error) {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -117,14 +90,18 @@ function errorText(error) {
  *   `configEditor`, `imConnector`).
  * @param {{commandAccess?: unknown, commandAdmins?: unknown, commandRules?: unknown, botEffort?: unknown}} config row
  *   configuration (volatile references or plain values).
+ * @param {{identity?: ReturnType<typeof createClawIdentity>, roles?: any}} [options] shared identity helpers and the
+ *   role-preset router used to route privileged commands to the sender's role session when role presets are active.
  * @returns {{handle: (event: any, next: () => Promise<any>) => Promise<any>}} the `im/message` handler.
  */
-export function createClawCommands(ctx, config = {}) {
+export function createClawCommands(ctx, config = {}, options = {}) {
+  const identity = options.identity ?? createClawIdentity(ctx, config)
+  const roles = options.roles
+  const botInfo = identity.botInfo
+  const isAdmin = identity.isAdmin
+
   /** Configured default mode for privileged commands. */
   const accessMode = () => readAccess(config.commandAccess)
-
-  /** Configured admin sender entries. */
-  const adminEntries = () => readStringArray(config.commandAdmins)
 
   /** Configured per-command overrides. */
   const ruleEntries = () => readStringMap(config.commandRules)
@@ -142,57 +119,6 @@ export function createClawCommands(ctx, config = {}) {
     const explicit = ruleEntries()[name]
     if (explicit === 'admins' || explicit === 'all') return explicit
     return accessMode()
-  }
-
-  /**
-   * Identify the bot and platform behind a message.
-   *
-   * `event.source.id` is the admission-rule id (`im-connector:bot-<hex>` for connector bots) and also the suffix of
-   * the dispatcher session key; `event.source.bot`/`event.bot` carry the Satori id (`weixin:<appId>`). The optional
-   * connector lookup supplies the recorded label, owner and dispatch when the connector service is mounted.
-   */
-  const botInfo = (event) => {
-    const source = event?.source ?? {}
-    const sourceId = typeof source.id === 'string' ? source.id : ''
-    const botId = sourceId.startsWith('im-connector:') ? sourceId.slice('im-connector:'.length) : undefined
-    let record
-    try {
-      const connector = ctx.get('imConnector')
-      if (botId !== undefined && connector && typeof connector.get === 'function') record = connector.get(botId)
-    } catch {
-      record = undefined
-    }
-    const platform = typeof event?.bot?.platform === 'string'
-      ? event.bot.platform
-      : typeof source.bot === 'string' ? source.bot.split(':')[0] : ''
-    return {
-      sourceId,
-      botId,
-      platform,
-      label: typeof record?.label === 'string' ? record.label : undefined,
-      owner: typeof record?.owner === 'string' ? record.owner : undefined,
-      dispatch: record?.access?.dispatch,
-    }
-  }
-
-  /**
-   * Whether the message sender counts as an admin: matches `commandAdmins`, or is the bot's recorded owner.
-   *
-   * Matching forms are documented in the module header. The owner check is what makes switching to `admins`
-   * safe for the person who created the bot; a manually entered bot without a recorded owner still needs an entry.
-   */
-  const isAdmin = (event, bot) => {
-    const sender = event?.message?.sender?.id
-    if (typeof sender !== 'string' || sender === '') return false
-    const platform = bot.platform
-    const chatBot = event?.message?.chat?.bot
-    const ids = new Set([sender])
-    if (platform) ids.add(`${platform}:${sender}`)
-    if (typeof chatBot === 'string' && chatBot) ids.add(`${chatBot}|${sender}`)
-    if (bot.botId) ids.add(`${bot.botId}|${sender}`)
-    if (adminEntries().some(entry => ids.has(entry))) return true
-    if (bot.owner !== undefined && (bot.owner === sender || (platform && bot.owner === `${platform}:${sender}`))) return true
-    return false
   }
 
   /**
@@ -300,7 +226,7 @@ export function createClawCommands(ctx, config = {}) {
       '',
       '信息查询（所有人可用）：',
       '/status — 查看会话 ID、模型、运行状态与最近活动',
-      '/whoami — 查看发送者 ID、聊天 ID、机器人信息与你的命令权限',
+      '/whoami — 查看发送者 ID、聊天 ID、机器人信息、角色与命令权限',
       '/effort — 查看当前机器人的模型与思考强度',
       '/help — 显示本帮助',
       '',
@@ -319,20 +245,32 @@ export function createClawCommands(ctx, config = {}) {
       `/effort <级别> — 设置当前机器人的思考强度${ruleNote('effort')}（/effort default 恢复模型默认）`,
       '',
       `命令权限：${access === 'admins' ? '仅管理员与机器人所有者' : '所有人可执行'}（可在 Plugins → Claw tools 配置）`,
+      '角色会话：管理员与普通用户各自使用独立会话与 Agent 预设；/new、/clear、/stop、/status、/compact 只作用于发送者自己的角色会话。',
     )
     return lines.join('\n')
   }
 
-  /** Build the `/whoami` reply: identities needed to fill the admin list and access rules, plus current status. */
-  const whoamiText = (event, bot) => {
+  /**
+   * Build the `/whoami` reply: identities needed to fill the admin list and access rules, the sender's role and
+   * effective Agent preset, and the current command policy.
+   */
+  const whoamiText = (event, bot, roleInfo) => {
     const message = event.message
     const chatType = message.chat?.ref?.type === 'group' ? '群聊' : '私聊'
     const access = accessMode()
     const admin = isAdmin(event, bot)
+    const roleLine = roleInfo === undefined
+      ? '角色：未知'
+      : `角色：${roleInfo.roleLabel}（${roleInfo.routed
+          ? `独立会话 · 预设 ${roleInfo.preset}`
+          : roleInfo.nativePreset
+            ? `跟随 Bots 页预设 ${roleInfo.nativePreset}`
+            : '未配置回答 Agent'}）`
     const lines = [
       `发送者：${message.sender.id}`,
       `聊天：${message.chat.key}（${chatType}）${message.thread?.id ? `，线程 ${message.thread.id}` : ''}`,
       `机器人：${bot.platform || '未知平台'}${bot.label ? ` · ${bot.label}` : ''}${bot.botId ? `（${bot.botId}）` : ''}`,
+      roleLine,
       `命令权限：${access === 'admins' ? '仅管理员与机器人所有者' : '所有人可执行'}${access === 'admins' ? `；你${admin ? '是管理员/所有者' : '不是管理员'}` : ''}`,
     ]
     return lines.join('\n')
@@ -430,9 +368,9 @@ export function createClawCommands(ctx, config = {}) {
    * The `im/message` waterfall handler.
    *
    * Only addressed messages carrying a parsed `command` are considered; everything else falls through untouched.
-   * Ordering: our commands → permission gate for privileged native commands → `next()` (native plugin or the rest
-   * of the waterfall). The whole body is wrapped so an internal failure logs and falls through instead of breaking
-   * message intake.
+   * Ordering: our commands → permission gate for privileged native commands → real role-session commands when the
+   * sender is role-routed → `next()` (native plugin or the rest of the waterfall). The whole body is wrapped so an
+   * internal failure logs and falls through instead of breaking message intake.
    */
   const handle = async (event, next) => {
     const message = event?.message
@@ -448,14 +386,26 @@ export function createClawCommands(ctx, config = {}) {
         return handled()
       }
       if (name === 'whoami') {
-        await reply(event, whoamiText(event, bot))
+        let roleInfo
+        try {
+          roleInfo = roles ? await roles.describeRole(event, bot) : undefined
+        } catch {
+          roleInfo = undefined
+        }
+        await reply(event, whoamiText(event, bot, roleInfo))
         return handled()
       }
       if (name === 'effort') return await handleEffort(event, rawInput, bot)
 
-      // Native read-only commands are always allowed (native parity); privileged ones are gated here and then run by
-      // the native plugin exactly as before.
-      if (name === 'status') return next()
+      // Native read-only commands are always allowed (native parity). `/status` reports the sender's role session
+      // when role presets route them; otherwise the native plugin answers it.
+      if (name === 'status') {
+        if (roles) {
+          const target = await roles.describeRole(event, bot)
+          if (target.routed) return await roles.runRoutedCommand(event, target, 'status', rawInput)
+        }
+        return next()
+      }
       const passthrough = passthroughNames()
       const privileged = name === 'stop' || name === 'clear' || name === 'new' || passthrough.includes(name)
       if (!privileged) return next()
@@ -463,6 +413,11 @@ export function createClawCommands(ctx, config = {}) {
       if (!verdict.ok) {
         await reply(event, DENIED_REPLY)
         return handled()
+      }
+      // Role-routed senders act only on their own role session; everyone else keeps the native command path.
+      if (roles) {
+        const target = await roles.describeRole(event, bot)
+        if (target.routed) return await roles.runRoutedCommand(event, target, name, rawInput)
       }
       return next()
     } catch (error) {

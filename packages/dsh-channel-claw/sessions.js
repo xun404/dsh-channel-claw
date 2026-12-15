@@ -1,14 +1,16 @@
 /**
- * Claw tools bot-session maintenance: list each bot's dispatcher session and clear (reset) it in one click.
+ * Claw tools bot-session maintenance: list a bot's dispatcher sessions and clear them in one click (per session, per
+ * bot or all bots).
  *
  * ## What "clearing a bot session" means
  *
- * A bot's conversation state lives in its **hosted dispatcher session** — the record keyed
- * `im:dispatcher:<source id>` (`im:dispatcher:im-connector:bot-…` for connector bots) that every addressed message
- * is delivered to. Clearing means calling the native `ctx.im.sessions.reset(key, reason, { expectedGeneration })`,
- * which is exactly what the chat command `/new` does: it cancels and disposes the live agent, advances the record's
- * generation, and the next message starts a fresh context. The previous session log stays in the session store (it is
- * not deleted), credentials/bot configuration/access rules are untouched, and a cleared bot remains online.
+ * A bot's conversation state lives in its **hosted dispatcher sessions**: the native record keyed
+ * `im:dispatcher:<source id>` (`im:dispatcher:im-connector:bot-…`) plus, when role presets route messages, the
+ * independent admin/user sessions `im:dispatcher:<source id>:admin` and `:user`. Clearing means calling the native
+ * `ctx.im.sessions.reset(key, reason, { expectedGeneration })`, which is exactly what the chat command `/new` does:
+ * it cancels and disposes the live agent, advances the record's generation, and the next message starts a fresh
+ * context. The previous session log stays in the session store (it is not deleted), credentials/bot
+ * configuration/access rules are untouched, and a cleared bot remains online.
  *
  * ## Why a Connection fetch route instead of a Remote
  *
@@ -23,22 +25,22 @@
  *
  * Only dispatcher sessions of **current connector bots** are listed and clearable: the source set comes from
  * `ctx.imConnector.list()`, so a crafted POST cannot reset arbitrary hosted sessions (tasks, one-shots, other
- * plugins' conversations). An unknown `sourceId` is refused with 404. The global clear visits every listed bot and
- * resets only those with an existing session; missing sessions are reported as `no-session`, not errors. Each call
- * reads the record first and passes `expectedGeneration` so a concurrent message/new-generation reset is not
- * clobbered twice; errors are captured per bot so one failure does not abort the rest.
+ * plugins' conversations). An unknown `sourceId` is refused with 404 and an unknown role with 400. `sourceId` alone
+ * clears every listed session of that bot, `{ sourceId, role }` clears exactly one role (`native` / `admin` / `user`),
+ * and `{}` clears all listed sessions of all bots. Missing sessions are reported as `no-session`, not errors. Each
+ * call reads the record first and passes `expectedGeneration` so a concurrent message/new-generation reset is not
+ * clobbered twice; errors are captured per session so one failure does not abort the rest.
  *
  * @module @dsh-channel/dsh-channel-claw/sessions
  */
+
+import { ROLE_ADMIN, ROLE_NATIVE, ROLE_USER, SESSION_ROLES, sessionKeyFor } from './roles.js'
 
 /** Exact same-origin HTTP path of the bot-session API (below `/api`, authenticated by Connection). */
 export const SESSIONS_PATH = '/api/claw-tools/sessions'
 
 /** Reset reason stamped on the dispatcher reset (shows up in logs/events as the actor). */
 export const CLEAR_REASON = 'claw-tools:clear-sessions'
-
-/** Prefix of a hosted dispatcher session key; the rest is the IM source id. */
-const DISPATCHER_KEY_PREFIX = 'im:dispatcher:'
 
 /** Prefix of a connector bot's admission-rule/source id. */
 const CONNECTOR_SOURCE_PREFIX = 'im-connector:'
@@ -56,12 +58,17 @@ function errorText(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Whether a value is one of the dispatcher roles this API accepts. */
+function isRole(value) {
+  return value === ROLE_NATIVE || value === ROLE_ADMIN || value === ROLE_USER
+}
+
 /**
  * Build the session maintenance API of one Claw tools instance.
  *
  * @param {import('@deepseek-ai/cordis').Context} ctx plugin context carrying `im` and `agents`; `imConnector` is
  *   resolved optionally and used for bot labels and the safe source list.
- * @returns {{list: () => any[], clear: (options?: {sourceId?: string}) => Promise<any>, knownSources: () => string[]}}
+ * @returns {{list: () => any[], clear: (options?: {sourceId?: string, role?: string}) => Promise<any>, knownSources: () => string[]}}
  */
 export function createClawSessions(ctx) {
   /** Connector service when mounted (optional: a composition without the Bots page has no bot labels). */
@@ -119,8 +126,12 @@ export function createClawSessions(ctx) {
       try {
         for (const record of ctx.im.sessions.list()) {
           if (record !== null && typeof record === 'object' && typeof record.key === 'string'
-            && record.key.startsWith(`${DISPATCHER_KEY_PREFIX}${CONNECTOR_SOURCE_PREFIX}`)) {
-            add(record.key.slice(DISPATCHER_KEY_PREFIX.length))
+            && record.key.startsWith(`im:dispatcher:${CONNECTOR_SOURCE_PREFIX}`)) {
+            const rest = record.key.slice('im:dispatcher:'.length)
+            const sourceId = rest.endsWith(`:${ROLE_ADMIN}`) ? rest.slice(0, -(ROLE_ADMIN.length + 1))
+              : rest.endsWith(`:${ROLE_USER}`) ? rest.slice(0, -(ROLE_USER.length + 1))
+                : rest
+            add(sourceId)
           }
         }
       } catch {
@@ -130,29 +141,23 @@ export function createClawSessions(ctx) {
     return sources
   }
 
-  /**
-   * Describe every bot and its current dispatcher session.
-   *
-   * A bot without a dispatcher record returns `session: null` (nothing to clear yet); a live agent adds `live: true`
-   * and its run status (`running`/`idle`), a cold session is `cold`. Bindings are included so the page can show how
-   * many chats share the session without exposing message content.
-   */
-  const list = () => knownSources().map((sourceId) => {
-    const bot = botRecordOf(sourceId)
-    const key = `${DISPATCHER_KEY_PREFIX}${sourceId}`
+  /** Describe one role session record, or undefined when that role has no record yet. */
+  const describeSession = (sourceId, role) => {
+    const key = sessionKeyFor(sourceId, role)
     let record
     try {
       record = ctx.im.sessions.get(key)
     } catch {
       record = undefined
     }
+    if (record === undefined) return undefined
     let agent
     try {
-      agent = record === undefined ? undefined : ctx.agents.get(record.sessionId)
+      agent = ctx.agents.get(record.sessionId)
     } catch {
       agent = undefined
     }
-    const bindings = Array.isArray(record?.bindings)
+    const bindings = Array.isArray(record.bindings)
       ? record.bindings.map(binding => ({
           chat: binding.chat,
           writable: binding.writable === true,
@@ -160,48 +165,71 @@ export function createClawSessions(ctx) {
         }))
       : []
     return {
+      role,
+      key,
+      sessionId: record.sessionId,
+      generation: record.generation,
+      owner: record.owner,
+      createdAt: record.createdAt,
+      lastActiveAt: record.lastActiveAt,
+      bindings,
+      live: agent !== undefined,
+      status: agent === undefined ? 'cold' : agent.status === 'running' ? 'running' : 'idle',
+    }
+  }
+
+  /**
+   * Describe every current bot and its existing dispatcher sessions (native, admin, user).
+   *
+   * A bot without any dispatcher record returns `sessions: []` (nothing to clear yet); a live agent adds
+   * `live: true` and its run status (`running`/`idle`), a cold session is `cold`. Bindings are included so the page
+   * can show how many chats share a session without exposing message content.
+   */
+  const list = () => knownSources().map((sourceId) => {
+    const bot = botRecordOf(sourceId)
+    const sessions = []
+    for (const role of SESSION_ROLES) {
+      const session = describeSession(sourceId, role)
+      if (session !== undefined) sessions.push(session)
+    }
+    return {
       sourceId,
       botId: botIdOf(sourceId) ?? null,
       label: typeof bot?.label === 'string' ? bot.label : null,
       platform: typeof bot?.platform === 'string' ? bot.platform : null,
       enabled: typeof bot?.enabled === 'boolean' ? bot.enabled : null,
-      session: record === undefined
-        ? null
-        : {
-            key: record.key,
-            sessionId: record.sessionId,
-            generation: record.generation,
-            owner: record.owner,
-            createdAt: record.createdAt,
-            lastActiveAt: record.lastActiveAt,
-            bindings,
-            live: agent !== undefined,
-            status: agent === undefined ? 'cold' : agent.status === 'running' ? 'running' : 'idle',
-          },
+      sessions,
     }
   })
 
   /**
-   * Clear one bot's dispatcher session, or every listed bot's session when `sourceId` is omitted.
+   * Clear one role session, all sessions of one bot, or every listed session (when `sourceId` is omitted).
    *
    * Mirrors native `/new`: reset with `expectedGeneration` (so a concurrent generation advance is not reset twice);
-   * the previous session id is reported and the replacement record (new session id/generation) is read back. A bot
-   * without a session reports `no-session`; a reset whose generation moved underneath reports `changed`; a thrown
-   * reset is captured per bot so the loop continues. Returns `{ ok: true, count, results }`, or
-   * `{ ok: false, error: 'unknown-source' }` for a source outside the safe list.
+   * the previous session id is reported and the replacement record (new session id/generation) is read back. A
+   * role without a session reports `no-session`; a reset whose generation moved underneath reports `changed`; a
+   * thrown reset is captured per session so the loop continues. Returns `{ ok: true, count, results }`, or
+   * `{ ok: false, error: 'unknown-source' | 'invalid-role' }` for a target outside the safe list.
    */
-  const clear = async ({ sourceId } = {}) => {
+  const clear = async ({ sourceId, role } = {}) => {
     const sources = knownSources()
-    let targets
+    const targets = []
     if (typeof sourceId === 'string' && sourceId !== '') {
       if (!sources.includes(sourceId)) return { ok: false, error: 'unknown-source' }
-      targets = [sourceId]
+      if (role !== undefined) {
+        if (!isRole(role)) return { ok: false, error: 'invalid-role' }
+        targets.push({ sourceId, role })
+      } else {
+        for (const candidate of SESSION_ROLES) targets.push({ sourceId, role: candidate })
+      }
     } else {
-      targets = sources
+      for (const id of sources) {
+        for (const candidate of SESSION_ROLES) targets.push({ sourceId: id, role: candidate })
+      }
     }
     const results = []
-    for (const id of targets) {
-      const key = `${DISPATCHER_KEY_PREFIX}${id}`
+    for (const target of targets) {
+      const key = sessionKeyFor(target.sourceId, target.role)
       let record
       try {
         record = ctx.im.sessions.get(key)
@@ -209,17 +237,21 @@ export function createClawSessions(ctx) {
         record = undefined
       }
       if (record === undefined) {
-        results.push({ sourceId: id, key, cleared: false, reason: 'no-session' })
+        results.push({ sourceId: target.sourceId, role: target.role, key, cleared: false, reason: 'no-session' })
         continue
       }
       try {
         const replaced = await ctx.im.sessions.reset(key, CLEAR_REASON, { expectedGeneration: record.generation })
         const next = ctx.im.sessions.get(key)
         if (replaced === undefined) {
-          results.push({ sourceId: id, key, cleared: false, reason: 'changed', sessionId: next?.sessionId ?? null })
+          results.push({
+            sourceId: target.sourceId, role: target.role, key, cleared: false, reason: 'changed',
+            sessionId: next?.sessionId ?? null,
+          })
         } else {
           results.push({
-            sourceId: id,
+            sourceId: target.sourceId,
+            role: target.role,
             key,
             cleared: true,
             previousSessionId: replaced,
@@ -228,7 +260,7 @@ export function createClawSessions(ctx) {
           })
         }
       } catch (error) {
-        results.push({ sourceId: id, key, cleared: false, reason: 'error', error: errorText(error) })
+        results.push({ sourceId: target.sourceId, role: target.role, key, cleared: false, reason: 'error', error: errorText(error) })
       }
     }
     return { ok: true, count: results.filter(entry => entry.cleared).length, results }
@@ -240,10 +272,14 @@ export function createClawSessions(ctx) {
 /**
  * Build the HTTP handler of {@link SESSIONS_PATH}.
  *
- * GET returns `{ ok: true, bots: [...] }`; POST accepts `{}` (clear every listed bot) or `{ sourceId }` (clear one
- * bot), answering `{ ok, count, results }`. Malformed JSON is 400, an unknown source 404, a wrong method 405. The
- * connection layer has already authenticated the request and admitted only the owner peer; the handler itself
- * touches no credential, secret or message content.
+ * GET returns `{ ok: true, bots: [...] }` where each bot has a `sessions` array; POST accepts:
+ * - `{}` — clear every listed session of every listed bot;
+ * - `{ sourceId }` — clear every listed session of one bot;
+ * - `{ sourceId, role }` — clear one role session of one bot (`native` / `admin` / `user`).
+ *
+ * Malformed JSON is 400, an unknown source 404, an invalid role 400, a wrong method 405. The connection layer has
+ * already authenticated the request and admitted only the owner peer; the handler itself touches no credential,
+ * secret or message content.
  */
 export function createClawSessionRoutes(ctx) {
   const api = createClawSessions(ctx)
@@ -261,10 +297,20 @@ export function createClawSessionRoutes(ctx) {
       if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         return jsonResponse({ ok: false, error: 'invalid-body' }, 400)
       }
-      const raw = body.sourceId
-      if (raw !== undefined && typeof raw !== 'string') return jsonResponse({ ok: false, error: 'invalid-source' }, 400)
-      const result = await api.clear(raw === undefined || raw.trim() === '' ? {} : { sourceId: raw.trim() })
-      if (result.ok === false) return jsonResponse(result, result.error === 'unknown-source' ? 404 : 400)
+      const rawSource = body.sourceId
+      if (rawSource !== undefined && typeof rawSource !== 'string') return jsonResponse({ ok: false, error: 'invalid-source' }, 400)
+      const rawRole = body.role
+      if (rawRole !== undefined && (typeof rawRole !== 'string' || !isRole(rawRole.trim()))) {
+        return jsonResponse({ ok: false, error: 'invalid-role' }, 400)
+      }
+      const sourceId = typeof rawSource === 'string' && rawSource.trim() !== '' ? rawSource.trim() : undefined
+      const role = typeof rawRole === 'string' && rawRole.trim() !== '' ? rawRole.trim() : undefined
+      if (role !== undefined && sourceId === undefined) return jsonResponse({ ok: false, error: 'invalid-source' }, 400)
+      const result = await api.clear({ ...(sourceId === undefined ? {} : { sourceId }), ...(role === undefined ? {} : { role }) })
+      if (result.ok === false) {
+        const status = result.error === 'unknown-source' ? 404 : 400
+        return jsonResponse(result, status)
+      }
       return jsonResponse(result)
     },
     list: api.list,

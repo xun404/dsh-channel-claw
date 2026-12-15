@@ -12,7 +12,7 @@
     "@deepseek-ai/cordis-plugin-im-core": "5.0.1"
   },
   "scripts": {
-    "test": "node --test tests/weixin.test.mjs tests/mount.test.mjs tests/answer.test.mjs tests/channel-claw.test.mjs tests/claw-commands.test.mjs tests/claw-sessions.test.mjs",
+    "test": "node --test tests/weixin.test.mjs tests/mount.test.mjs tests/answer.test.mjs tests/channel-claw.test.mjs tests/claw-commands.test.mjs tests/claw-sessions.test.mjs tests/claw-roles.test.mjs",
     "check:secrets": "node scripts/check-secrets.mjs --all",
     "check:openclaw": "node scripts/audit-no-openclaw.mjs",
     "check": "npm run check:secrets && npm run check:openclaw && npm test",

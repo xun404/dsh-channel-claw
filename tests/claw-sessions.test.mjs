@@ -1,14 +1,15 @@
 /**
- * Bot-session maintenance: the listing/clear API over hosted dispatcher sessions and the authenticated Connection
+ * Bot-session maintenance: listing/clearing the native and role dispatcher sessions and the authenticated Connection
  * fetch route the Claw tools page calls.
  *
  * Test design: the real `createClawSessions`/`createClawSessionRoutes` code runs against a fake IM host (in-memory
- * session map with the same `get`/`list`/`reset` contract, including `expectedGeneration` and generation advance) and a
- * fake connector bot list. That keeps the focus on the semantics this layer owns: only current connector bots are
- * reachable, missing sessions are reported rather than errors, reset is called with the native reason/generation
- * guard, per-bot failures do not abort a global clear, and the HTTP surface validates method/body/source. The actual
- * `ctx.im.sessions.reset` implementation is native and covered by its own package; a live check against a temporary
- * bot exercises the same route end-to-end.
+ * session map with the same `get`/`list`/`reset` contract, including `expectedGeneration` and generation advance) and
+ * a fake connector bot list. That keeps the focus on the semantics this layer owns: only current connector bots are
+ * reachable, native/admin/user role keys are listed and cleared independently or together, missing sessions are
+ * reported rather than errors, reset uses the native reason and generation guard, per-session failures do not abort a
+ * global clear, and the HTTP surface validates method/body/source/role. The actual `ctx.im.sessions.reset`
+ * implementation is native and covered by its own package; a live check against a temporary bot exercises the same
+ * route end-to-end.
  *
  * Run with `node --test tests/`.
  */
@@ -20,15 +21,27 @@ import { createClawSessionRoutes, createClawSessions, CLEAR_REASON, SESSIONS_PAT
 
 const SOURCE_A = 'im-connector:bot-a'
 const SOURCE_B = 'im-connector:bot-b'
+const SOURCE_C = 'im-connector:bot-c'
+
+/** Session keys of one bot: native keeps the host key; role sessions append `:admin`/`:user`. */
+const nativeKey = sourceId => `im:dispatcher:${sourceId}`
+const roleKey = (sourceId, role) => `im:dispatcher:${sourceId}:${role}`
 
 /** One fake hosted dispatcher record. */
-function recordOf(sourceId, { generation = 0, sessionId = `im-old-${sourceId.split(':').pop()}`, bindings } = {}) {
+function recordOf(sourceId, {
+  role = 'native',
+  generation = 0,
+  sessionId = `im-old-${sourceId.split(':').pop()}-${role}`,
+  bindings,
+  output = 'none',
+  owner = role === 'native' ? 'dispatcher' : 'claw-role',
+} = {}) {
   return {
-    key: `im:dispatcher:${sourceId}`,
-    owner: 'dispatcher',
+    key: role === 'native' ? nativeKey(sourceId) : roleKey(sourceId, role),
+    owner,
     composition: { agentPreset: 'chat', cwd: '/tmp', provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
     bindings: bindings ?? [{ chat: `weixin:app|user-${sourceId.split(':').pop()}`, writable: true, home: true }],
-    output: 'none',
+    output,
     sessionId,
     generation,
     createdAt: 1000,
@@ -78,149 +91,191 @@ const BOTS = [
   { id: 'bot-c', label: '无会话机器人', platform: 'weixin', enabled: false },
 ]
 
-test('lists each current connector bot with its dispatcher session, bindings and live status', () => {
+test('lists each current connector bot with its native and role sessions, bindings and live status', () => {
   const { ctx } = setup({
     bots: BOTS,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A, { bindings: [{ chat: 'weixin:app|u1', writable: true, home: true }, { chat: 'weixin:app|u2', writable: false }] }),
-      [`im:dispatcher:${SOURCE_B}`]: recordOf(SOURCE_B, { generation: 2 }),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A, { bindings: [{ chat: 'weixin:app|u1', writable: true, home: true }, { chat: 'weixin:app|u2', writable: false }] }),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin', output: 'weixin-answer' }),
+      [roleKey(SOURCE_B, 'user')]: recordOf(SOURCE_B, { role: 'user', generation: 2 }),
     },
-    agents: { 'im-old-bot-a': { status: 'running' } },
+    agents: { 'im-old-bot-a-native': { status: 'running' }, 'im-old-bot-a-admin': { status: 'idle' } },
   })
   const api = createClawSessions(ctx)
   const bots = api.list()
-  assert.deepEqual(bots.map(bot => bot.sourceId), [SOURCE_A, SOURCE_B, 'im-connector:bot-c'])
+  assert.deepEqual(bots.map(bot => bot.sourceId), [SOURCE_A, SOURCE_B, SOURCE_C])
   const a = bots[0]
   assert.equal(a.label, '机器人 A')
   assert.equal(a.platform, 'weixin')
   assert.equal(a.botId, 'bot-a')
-  assert.equal(a.session.sessionId, 'im-old-bot-a')
-  assert.equal(a.session.live, true)
-  assert.equal(a.session.status, 'running')
-  assert.equal(a.session.bindings.length, 2)
-  assert.deepEqual(a.session.bindings[0], { chat: 'weixin:app|u1', writable: true, home: true })
-  assert.deepEqual(a.session.bindings[1], { chat: 'weixin:app|u2', writable: false })
+  assert.deepEqual(a.sessions.map(session => session.role), ['native', 'admin'])
+  const native = a.sessions[0]
+  assert.equal(native.key, nativeKey(SOURCE_A))
+  assert.equal(native.sessionId, 'im-old-bot-a-native')
+  assert.equal(native.live, true)
+  assert.equal(native.status, 'running')
+  assert.equal(native.owner, 'dispatcher')
+  assert.equal(native.bindings.length, 2)
+  assert.deepEqual(native.bindings[0], { chat: 'weixin:app|u1', writable: true, home: true })
+  assert.deepEqual(native.bindings[1], { chat: 'weixin:app|u2', writable: false })
+  const admin = a.sessions[1]
+  assert.equal(admin.key, roleKey(SOURCE_A, 'admin'))
+  assert.equal(admin.owner, 'claw-role')
+  assert.equal(admin.status, 'idle')
   const b = bots[1]
-  assert.equal(b.session.status, 'cold')
-  assert.equal(b.session.live, false)
-  assert.equal(b.session.generation, 2)
-  assert.equal(bots[2].session, null)
+  assert.deepEqual(b.sessions.map(session => session.role), ['user'])
+  assert.equal(b.sessions[0].status, 'cold')
+  assert.equal(b.sessions[0].generation, 2)
+  assert.deepEqual(bots[2].sessions, [])
   assert.equal(bots[2].enabled, false)
 })
 
-test('a session is only listed for current bots; without a connector the dispatcher records are the fallback', () => {
+test('sessions are only listed for current bots; without a connector dispatcher records are the fallback', () => {
   const { ctx } = setup({
     bots: BOTS,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A),
-      'im:dispatcher:im-connector:bot-gone': recordOf('im-connector:bot-gone'),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+      [nativeKey('im-connector:bot-gone')]: recordOf('im-connector:bot-gone'),
+      [roleKey('im-connector:bot-gone', 'user')]: recordOf('im-connector:bot-gone', { role: 'user' }),
       'im:task:other': { key: 'im:task:other', owner: 'tasks', bindings: [] },
     },
   })
   const api = createClawSessions(ctx)
-  // With the connector mounted, only bots that still exist are listed: a stale bot-gone session is not reachable.
-  assert.deepEqual(api.list().map(bot => bot.sourceId), [SOURCE_A, SOURCE_B, 'im-connector:bot-c'])
+  // With the connector mounted, only bots that still exist are listed: stale bot-gone sessions are not reachable.
+  assert.deepEqual(api.list().map(bot => bot.sourceId), [SOURCE_A, SOURCE_B, SOURCE_C])
 
-  // Without the connector, the fallback derives sources from dispatcher records only.
+  // Without the connector, the fallback derives source ids from dispatcher records (native and role keys alike).
   const fallback = createClawSessions(setup({
     connector: false,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A),
-      'im:dispatcher:im-connector:bot-x': recordOf('im-connector:bot-x'),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+      [roleKey('im-connector:bot-x', 'user')]: recordOf('im-connector:bot-x', { role: 'user' }),
       'im:task:other': { key: 'im:task:other', owner: 'tasks', bindings: [] },
     },
   }).ctx)
   assert.deepEqual(fallback.list().map(bot => bot.sourceId), [SOURCE_A, 'im-connector:bot-x'])
   assert.equal(fallback.list()[0].label, null)
+  assert.deepEqual(fallback.list()[1].sessions.map(session => session.role), ['user'])
 })
 
-test('clearing one bot resets only that dispatcher with the native reason and generation guard', async () => {
+test('clearing one role session resets only that session with the native reason and generation guard', async () => {
   const { ctx, records, resetCalls } = setup({
     bots: BOTS,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A),
-      [`im:dispatcher:${SOURCE_B}`]: recordOf(SOURCE_B),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+      [roleKey(SOURCE_B, 'admin')]: recordOf(SOURCE_B, { role: 'admin' }),
     },
   })
   const api = createClawSessions(ctx)
-  const result = await api.clear({ sourceId: SOURCE_A })
+  const result = await api.clear({ sourceId: SOURCE_A, role: 'admin' })
   assert.equal(result.ok, true)
   assert.equal(result.count, 1)
   assert.deepEqual(result.results[0], {
-    sourceId: SOURCE_A, key: `im:dispatcher:${SOURCE_A}`, cleared: true,
-    previousSessionId: 'im-old-bot-a', sessionId: 'im-new-1', generation: 1,
+    sourceId: SOURCE_A, role: 'admin', key: roleKey(SOURCE_A, 'admin'), cleared: true,
+    previousSessionId: 'im-old-bot-a-admin', sessionId: 'im-new-1', generation: 1,
   })
-  assert.deepEqual(resetCalls, [{ key: `im:dispatcher:${SOURCE_A}`, reason: CLEAR_REASON, options: { expectedGeneration: 0 } }])
-  // The other bot's session is untouched.
-  assert.equal(records.get(`im:dispatcher:${SOURCE_A}`).generation, 1)
-  assert.equal(records.get(`im:dispatcher:${SOURCE_B}`).generation, 0)
+  assert.deepEqual(resetCalls, [{
+    key: roleKey(SOURCE_A, 'admin'), reason: CLEAR_REASON, options: { expectedGeneration: 0 },
+  }])
+  // The native session and the other bot's admin session are untouched.
+  assert.equal(records.get(nativeKey(SOURCE_A)).generation, 0)
+  assert.equal(records.get(roleKey(SOURCE_A, 'admin')).generation, 1)
+  assert.equal(records.get(roleKey(SOURCE_B, 'admin')).generation, 0)
 
-  // Clearing again advances from the observed generation.
-  const second = await api.clear({ sourceId: SOURCE_A })
+  // Clearing the same role again advances from the observed generation.
+  const second = await api.clear({ sourceId: SOURCE_A, role: 'admin' })
   assert.equal(second.results[0].generation, 2)
   assert.deepEqual(resetCalls[1].options, { expectedGeneration: 1 })
 })
 
-test('clear all visits every listed bot and reports bots without a session', async () => {
+test('clearing a whole bot visits native/admin/user; clear all visits every bot and reports missing sessions', async () => {
   const { ctx, resetCalls } = setup({
     bots: BOTS,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A),
-      [`im:dispatcher:${SOURCE_B}`]: recordOf(SOURCE_B),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+      [roleKey(SOURCE_A, 'user')]: recordOf(SOURCE_A, { role: 'user' }),
+      [roleKey(SOURCE_B, 'user')]: recordOf(SOURCE_B, { role: 'user' }),
     },
   })
   const api = createClawSessions(ctx)
-  const result = await api.clear({})
-  assert.equal(result.ok, true)
-  assert.equal(result.count, 2)
-  assert.deepEqual(result.results.map(entry => entry.sourceId), [SOURCE_A, SOURCE_B, 'im-connector:bot-c'])
-  assert.deepEqual(result.results[2], { sourceId: 'im-connector:bot-c', key: 'im:dispatcher:im-connector:bot-c', cleared: false, reason: 'no-session' })
-  assert.equal(resetCalls.length, 2)
-  assert.deepEqual(resetCalls.map(call => call.key), [`im:dispatcher:${SOURCE_A}`, `im:dispatcher:${SOURCE_B}`])
+
+  const botA = await api.clear({ sourceId: SOURCE_A })
+  assert.equal(botA.ok, true)
+  assert.equal(botA.count, 3)
+  assert.deepEqual(botA.results.map(entry => entry.role), ['native', 'admin', 'user'])
+  assert.deepEqual(resetCalls.map(call => call.key), [nativeKey(SOURCE_A), roleKey(SOURCE_A, 'admin'), roleKey(SOURCE_A, 'user')])
+
+  resetCalls.length = 0
+  const all = await api.clear({})
+  assert.equal(all.ok, true)
+  // A cleared session keeps a new generation record, so bot A's three sessions and bot B's user session are reset
+  // again; bots B/C without a record for a role report no-session instead of failing.
+  assert.equal(all.count, 4)
+  assert.deepEqual(all.results.map(entry => `${entry.sourceId}:${entry.role}`), [
+    `${SOURCE_A}:native`, `${SOURCE_A}:admin`, `${SOURCE_A}:user`,
+    `${SOURCE_B}:native`, `${SOURCE_B}:admin`, `${SOURCE_B}:user`,
+    `${SOURCE_C}:native`, `${SOURCE_C}:admin`, `${SOURCE_C}:user`,
+  ])
+  assert.equal(all.results.find(entry => entry.sourceId === SOURCE_B && entry.role === 'user').cleared, true)
+  assert.equal(all.results.find(entry => entry.sourceId === SOURCE_B && entry.role === 'admin').reason, 'no-session')
+  assert.equal(all.results.find(entry => entry.sourceId === SOURCE_C && entry.role === 'native').reason, 'no-session')
+  assert.deepEqual(resetCalls.map(call => call.key), [
+    nativeKey(SOURCE_A), roleKey(SOURCE_A, 'admin'), roleKey(SOURCE_A, 'user'), roleKey(SOURCE_B, 'user'),
+  ])
 })
 
-test('an unknown source is refused, a concurrent change is reported, and one failure does not abort the rest', async () => {
+test('unknown source/role are refused, a concurrent change is reported, and one failure does not abort the rest', async () => {
   const { ctx, resetCalls } = setup({
     bots: BOTS,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A),
-      [`im:dispatcher:${SOURCE_B}`]: recordOf(SOURCE_B),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+      [roleKey(SOURCE_A, 'user')]: recordOf(SOURCE_A, { role: 'user' }),
     },
   })
   const api = createClawSessions(ctx)
-  const unknown = await api.clear({ sourceId: 'im-connector:bot-forged' })
-  assert.deepEqual(unknown, { ok: false, error: 'unknown-source' })
+  assert.deepEqual(await api.clear({ sourceId: 'im-connector:bot-forged' }), { ok: false, error: 'unknown-source' })
+  assert.deepEqual(await api.clear({ sourceId: SOURCE_A, role: 'owner' }), { ok: false, error: 'invalid-role' })
   assert.equal(resetCalls.length, 0)
 
-  // Simulate bot A's session moving under the reset (another reset won) and bot B's reset throwing.
+  // Simulate bot A's admin session moving under the reset (another reset won) and bot B's user reset throwing.
   const racing = setup({
     bots: BOTS,
     sessions: {
-      [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A),
-      [`im:dispatcher:${SOURCE_B}`]: recordOf(SOURCE_B),
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+      [roleKey(SOURCE_B, 'user')]: recordOf(SOURCE_B, { role: 'user' }),
     },
     resetImpl: async (key) => {
-      if (key.endsWith('bot-a')) return undefined
-      throw new Error('reset exploded')
+      if (key === roleKey(SOURCE_A, 'admin')) return undefined
+      if (key === roleKey(SOURCE_B, 'user')) throw new Error('reset exploded')
+      return 'im-old'
     },
   })
   const raced = createClawSessions(racing.ctx)
   const result = await raced.clear({})
   assert.equal(result.ok, true)
-  assert.equal(result.count, 0)
-  const bySource = Object.fromEntries(result.results.map(entry => [entry.sourceId, entry]))
-  assert.equal(bySource[SOURCE_A].cleared, false)
-  assert.equal(bySource[SOURCE_A].reason, 'changed')
-  assert.equal(bySource[SOURCE_B].cleared, false)
-  assert.equal(bySource[SOURCE_B].reason, 'error')
-  assert.match(bySource[SOURCE_B].error, /reset exploded/)
-  assert.equal(bySource['im-connector:bot-c'].reason, 'no-session')
+  assert.equal(result.count, 1)
+  const byKey = Object.fromEntries(result.results.map(entry => [entry.key, entry]))
+  assert.equal(byKey[roleKey(SOURCE_A, 'admin')].cleared, false)
+  assert.equal(byKey[roleKey(SOURCE_A, 'admin')].reason, 'changed')
+  assert.equal(byKey[roleKey(SOURCE_B, 'user')].cleared, false)
+  assert.equal(byKey[roleKey(SOURCE_B, 'user')].reason, 'error')
+  assert.match(byKey[roleKey(SOURCE_B, 'user')].error, /reset exploded/)
+  assert.equal(byKey[nativeKey(SOURCE_A)].cleared, true)
 })
 
-test('the HTTP route serves GET lists and validated POST clears', async () => {
+test('the HTTP route serves GET session lists and validated POST clears', async () => {
   const { ctx } = setup({
     bots: BOTS,
-    sessions: { [`im:dispatcher:${SOURCE_A}`]: recordOf(SOURCE_A) },
+    sessions: {
+      [nativeKey(SOURCE_A)]: recordOf(SOURCE_A),
+      [roleKey(SOURCE_A, 'admin')]: recordOf(SOURCE_A, { role: 'admin' }),
+    },
   })
   const routes = createClawSessionRoutes(ctx)
 
@@ -230,26 +285,42 @@ test('the HTTP route serves GET lists and validated POST clears', async () => {
   assert.equal(list.headers.get('cache-control'), 'no-store')
   const listed = await list.json()
   assert.equal(listed.ok, true)
-  assert.deepEqual(listed.bots.map(bot => bot.sourceId), [SOURCE_A, SOURCE_B, 'im-connector:bot-c'])
+  assert.deepEqual(listed.bots.map(bot => bot.sourceId), [SOURCE_A, SOURCE_B, SOURCE_C])
+  assert.deepEqual(listed.bots[0].sessions.map(session => session.role), ['native', 'admin'])
 
-  // POST {} clears every listed bot with a session.
-  const clearAll = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  // POST {sourceId, role} clears exactly one role session.
+  const one = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ sourceId: SOURCE_A, role: 'native' }),
   }))
-  assert.equal(clearAll.status, 200)
-  const allBody = await clearAll.json()
-  assert.equal(allBody.ok, true)
-  assert.equal(allBody.count, 1)
-  assert.equal(allBody.results[0].sourceId, SOURCE_A)
+  assert.equal(one.status, 200)
+  const oneBody = await one.json()
+  assert.equal(oneBody.ok, true)
+  assert.equal(oneBody.count, 1)
+  assert.equal(oneBody.results[0].role, 'native')
 
-  // POST {} again: the record now has generation 1 and resets again; count stays 1.
-  const again = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '' }))
-  assert.equal((await again.json()).count, 1)
+  // POST {sourceId} clears every session of that bot; a reset session keeps a new generation record, so both the
+  // native and admin records reset again while the missing user role reports no-session.
+  const botClear = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: JSON.stringify({ sourceId: SOURCE_A }) }))
+  assert.equal(botClear.status, 200)
+  const botBody = await botClear.json()
+  assert.equal(botBody.count, 2)
+  assert.equal(botBody.results.find(entry => entry.role === 'admin').cleared, true)
+  assert.equal(botBody.results.find(entry => entry.role === 'native').cleared, true)
+  assert.equal(botBody.results.find(entry => entry.role === 'user').reason, 'no-session')
 
-  // Malformed/invalid bodies and sources.
+  // POST {} clears every listed bot/session that has a record; bots without any record are no-session.
+  const all = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '' }))
+  const allBody = await all.json()
+  assert.equal(allBody.count, 2)
+  assert.equal(allBody.results.find(entry => entry.sourceId === SOURCE_B && entry.role === 'native').reason, 'no-session')
+
+  // Malformed/invalid bodies, sources, roles and methods.
   assert.equal((await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{bad' }))).status, 400)
   assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '[]' }))).json(), { ok: false, error: 'invalid-body' })
   assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":5}' }))).json(), { ok: false, error: 'invalid-source' })
+  assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":"im-connector:bot-a","role":"owner"}' }))).json(), { ok: false, error: 'invalid-role' })
+  assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"role":"admin"}' }))).json(), { ok: false, error: 'invalid-source' })
   const unknown = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":"im-connector:bot-forged"}' }))
   assert.equal(unknown.status, 404)
   assert.deepEqual(await unknown.json(), { ok: false, error: 'unknown-source' })

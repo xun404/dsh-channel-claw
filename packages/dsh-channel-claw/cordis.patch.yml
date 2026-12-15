@@ -1,6 +1,173 @@
 - insert:
-    # Idle compaction of every hosted IM session (Feishu, Weixin, any connector bot) and per-bot model reasoning effort.
-    # Defaults come from the plugin's Config schema; a value edited on the row's Plugins page is written to the profile
-    # patch as an override, so this row deliberately declares no config of its own (nothing to copy into overrides).
+    # Idle compaction of every hosted IM session (Feishu, Weixin, any connector bot), per-bot reasoning effort, chat
+    # commands/permissions, bot-session clearing and role-aware Agent presets. Defaults come from the plugin's Config
+    # schema; a value edited on the row's Plugins page is written to the profile patch as an override, so this row
+    # deliberately declares no config of its own (nothing to copy into overrides).
     - id: dsh-channel-claw
       name: '@dsh-channel/dsh-channel-claw'
+    # Two role presets shipped with Claw tools. They are ordinary @deepseek-ai/dsh-agent-preset declarations: the
+    # preset is the capability set (persona, tools, skills, compaction, delegation) an agent is composed from, not a
+    # model route. Claw tools routes bot messages by sender role into independent hosted sessions that use these
+    # presets (admin preset for admins/owner, user preset for everyone else); operators can still override the pair
+    # per bot on the Claw tools page or edit these declarations from the Web preset editor.
+    #
+    # claw-user: the safe conversational capability set. It mirrors the built-in `chat` preset (persona, web
+    # fetch/search, compaction) so ordinary users get conversation and web lookup without shell, filesystem writes,
+    # skills or subagents. IM tools (im_reply etc.) are contributed by the IM host, not by the preset.
+    - id: preset-claw-user
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: claw-user
+        name: Claw 普通用户
+        description: Claw tools 普通用户预设：安全对话与网页查询，不含 shell、文件写入、技能与子代理。
+        order: 11
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是接入 IM 机器人的普通用户助手：用对话和网页查询帮助用户，不执行本机命令，也不修改文件。回答聊天时遵守 IM 提示词中的 im_reply 规则。
+              complete: true
+              includeRuntimeContext: false
+          - id: latest-reminder
+            name: '@deepseek-ai/dsh-latest-reminder'
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+    # claw-admin: the full operator capability set. It mirrors the built-in `standard` preset (bash/fs/web/skills/
+    # subagents/plan/goal/schedule) minus the Web-profile management tools (plugin manager, cordis call, deliverables)
+    # that make little sense from a chat surface; the operator can add them back through the preset editor. The
+    # working directory is the bot dispatcher's configured cwd, so admin tools act in the bot's workspace.
+    - id: preset-claw-admin
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: claw-admin
+        name: Claw 管理员
+        description: Claw tools 管理员预设：完整工具能力（shell、文件、网络、技能、子代理、计划与定时、上下文压缩）。
+        order: 10
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是接入 IM 机器人的管理员助手，可使用 shell、文件、网络、技能与子代理等工具完成管理员请求；回答聊天时遵守 IM 提示词中的 im_reply 规则。
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              customSkillDirs:
+                - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+                config:
+                  interrupt: false
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelection: true
+                  modelDiscovery: true
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000

@@ -35,10 +35,21 @@
  * disabling Claw tools restores native-only behaviour.
  *
  * Finally, Claw tools exposes a **one-click bot-session clear** surface (`./sessions.js`): an authenticated same-origin
- * Connection fetch route (`GET/POST /api/claw-tools/sessions`) lists each connector bot with its dispatcher session
- * and clears one bot or all bots through the native `ctx.im.sessions.reset` (the same operation as `/new`). Only
- * dispatcher sessions of current connector bots are reachable; message logs, bot configuration and credentials are
- * untouched, and the old session log stays in the session store.
+ * Connection fetch route (`GET/POST /api/claw-tools/sessions`) lists each connector bot with its dispatcher sessions
+ * and clears one session, one bot or all bots through the native `ctx.im.sessions.reset` (the same operation as
+ * `/new`). Only dispatcher sessions of current connector bots are reachable; message logs, bot configuration and
+ * credentials are untouched, and the old session log stays in the session store.
+ *
+ * Claw tools also **ships two Agent presets and routes bot messages by sender role** (`./roles.js`): `claw-admin`
+ * (full shell/file/web/skill/subagent tools) for the bot's recorded owner and `commandAdmins`, `claw-user` (safe
+ * chat/web capability set) for every other sender. Each role gets its own dispatcher session
+ * (`im:dispatcher:<source>:admin` / `:user`) with its own preset, context and bindings; the role listener is
+ * prepended but registered before the command listener, so the command layer runs first and executes session
+ * commands against the sender's role session only. A separate `systemPrompt` section supplies dispatcher guidance
+ * for role sessions, and Claw's own final-answer renderer covers role sessions whose platform has no output
+ * renderer. The defaults (`claw-admin` / `claw-user`) are declared by this bundle's patch as ordinary
+ * `@deepseek-ai/dsh-agent-preset` rows; a bot's map entry may be set to `''` to follow that bot's native Bots-page
+ * preset for the role, or to another preset id from the roster.
  *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
@@ -56,6 +67,8 @@
 
 import z from '@deepseek-ai/schemastery'
 import { createClawCommands } from './commands.js'
+import { createClawIdentity } from './identity.js'
+import { createClawRoleOutput, createClawRoles, ROLE_PROMPT_SECTION, roleSessionInfo } from './roles.js'
 import { SESSIONS_PATH, createClawSessionRoutes } from './sessions.js'
 
 /** Default idle window: 30 minutes without any message. */
@@ -95,6 +108,21 @@ export const Config = z.object({
    */
   botEffort: z.dict(z.string()).volatile().default({})
     .description('按机器人（IM source id）设置的模型思考强度；未列出的机器人跟随模型默认'),
+  /**
+   * Per-bot admin Agent preset, keyed by IM source id. Absent means the built-in `claw-admin` shipped by this bundle;
+   * an explicit empty string means "follow the bot's native Bots-page preset" for admins. The selected preset only
+   * changes which capability composition the admin's role session uses; model route/effort and cwd still come from
+   * the bot's dispatcher config. The role router resolves the preset against the live `agentPresets` registry and
+   * falls back to the native dispatcher when it is missing or broken.
+   */
+  botAdminPreset: z.dict(z.string()).volatile().default({})
+    .description('按机器人设置的管理员 Agent 预设；未列出用 claw-admin，空字符串跟随 Bots 页预设'),
+  /**
+   * Per-bot normal-user Agent preset, keyed by IM source id. Same resolution as `botAdminPreset`: absent means the
+   * built-in `claw-user`, empty string follows the bot's native Bots-page preset.
+   */
+  botUserPreset: z.dict(z.string()).volatile().default({})
+    .description('按机器人设置的普通用户 Agent 预设；未列出用 claw-user，空字符串跟随 Bots 页预设'),
   /**
    * Default permission mode for privileged chat commands (`/stop`, `/clear`, `/new`, `/compact`, `/effort <level>`).
    *
@@ -146,8 +174,7 @@ export function apply(ctx, config = {}) {
   // ---------------------------------------------------------------------------------------------------------------
   // Bot model reasoning effort (additive: the native IM host never sets one)
 
-  /** Prefix of a dispatcher session key; everything after it is the IM source id of the bot. */
-  const DISPATCHER_KEY_PREFIX = 'im:dispatcher:'
+  /** Prefix of a dispatcher session key; role session keys are parsed by `roleSessionInfo` from `roles.js`. */
 
   /** Read the per-bot effort map from the volatile reference (or a plain object in tests). */
   const effortMap = () => {
@@ -166,9 +193,11 @@ export function apply(ctx, config = {}) {
   /**
    * Resolve the bot dispatcher behind one live session.
    *
-   * Only `im:dispatcher:<source id>` sessions belong to a bot's answering agent; other hosted sessions (tasks,
-   * one-shots) are left alone. `composition` is the dispatcher's declared provider/model/cwd — the route the effort
-   * belongs to and the route a session must still be on before this plugin touches its selection.
+   * Native (`im:dispatcher:<source id>`) and role (`im:dispatcher:<source id>:admin|user`) sessions all belong to a
+   * bot's answering agents; other hosted sessions (tasks, one-shots) are left alone. `roleSessionInfo` maps the key
+   * back to the bot's source id so `botEffort` applies to both role sessions as well as the native one.
+   * `composition` is the session's declared provider/model/cwd — the route the effort belongs to and the route a
+   * session must still be on before this plugin touches its selection.
    */
   const dispatcherOf = (sessionId) => {
     let record
@@ -177,12 +206,13 @@ export function apply(ctx, config = {}) {
     } catch {
       return undefined
     }
-    const key = typeof record?.key === 'string' ? record.key : ''
-    if (!key.startsWith(DISPATCHER_KEY_PREFIX)) return undefined
+    const info = roleSessionInfo(typeof record?.key === 'string' ? record.key : undefined)
+    if (info === undefined) return undefined
     const composition = record.composition ?? {}
     if (typeof composition.provider !== 'string' || typeof composition.model !== 'string') return undefined
     return {
-      sourceId: key.slice(DISPATCHER_KEY_PREFIX.length),
+      sourceId: info.sourceId,
+      role: info.role,
       provider: composition.provider,
       model: composition.model,
     }
@@ -406,18 +436,54 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  // Chat commands and permission layer: a prepended `im/message` listener (the native command plugin registers one
-  // at startup; a later prepend lands before it, so the gate sees privileged commands before they execute). Disposing
-  // this plugin removes the listener and leaves only the native commands.
-  const clawCommands = createClawCommands(ctx, config)
+  // Chat commands, permission layer and role-preset routing. Both are prepended `im/message` listeners; Cordis
+  // unshifts prepended listeners, so the command listener registered *second* runs first: commands are answered or
+  // gated before the role router, and only non-command addressed messages reach role routing. Disposing this plugin
+  // removes both listeners and leaves the native commands/dispatcher in charge.
+  const identity = createClawIdentity(ctx, config)
+  const roles = createClawRoles(ctx, config, { identity })
+  const clawCommands = createClawCommands(ctx, config, { identity, roles })
+  const roleListener = ctx.on(
+    'im/message',
+    (event, next) => roles.handle(event, next),
+    { prepend: true },
+  )
   const commandListener = ctx.on(
     'im/message',
     (event, next) => clawCommands.handle(event, next),
     { prepend: true },
   )
 
+  // Dispatcher guidance for role sessions. The native `im:dispatcher` section (order 81) only knows native
+  // dispatchers; this section returns the bot's dispatch prompt for role sessions and an empty string otherwise.
+  if (typeof ctx.inject === 'function') {
+    try {
+      ctx.inject(['systemPrompt'], (scope) => {
+        scope.effect(() => scope.systemPrompt.section({
+          name: ROLE_PROMPT_SECTION.name,
+          order: ROLE_PROMPT_SECTION.order,
+          interpolate: false,
+          text: ({ agent }) => roles.promptFor(agent),
+        }), 'dsh-channel-claw: role dispatcher prompt section')
+      })
+    } catch (error) {
+      ctx.logger.warn(`dsh-channel-claw: role prompt section unavailable: ${String(error)}`)
+    }
+  }
+
+  // Claw's final-answer fallback for role sessions without another output renderer. Native sessions keep their own
+  // output; only sessions recording `claw-role-answer` run this renderer.
+  let disposeRoleOutput
+  try {
+    disposeRoleOutput = createClawRoleOutput(ctx)
+  } catch (error) {
+    ctx.logger.warn(`dsh-channel-claw: role answer renderer unavailable: ${String(error)}`)
+  }
+
   const disposers = [
+    roleListener,
     commandListener,
+    ...(typeof disposeRoleOutput === 'function' ? [disposeRoleOutput] : []),
     // Any durable activity of a hosted session restarts its idle window: a user message, a turn, or a step.
     ctx.on('session/event', (session, event) => {
       if (event.type === 'user/message' || event.type === 'turn/start' || event.type === 'turn/end') {
@@ -450,6 +516,11 @@ export function apply(ctx, config = {}) {
       const any = changed.length === 0
       const timerChanged = any || changed.some(field => field === 'idleMs' || field === 'minTokens')
       const effortChanged = any || changed.some(field => field === 'botEffort')
+      const presetsChanged = any || changed.some(field => field === 'botAdminPreset' || field === 'botUserPreset')
+      if (presetsChanged) {
+        roles.invalidatePresetCache()
+        ctx.logger.info('dsh-channel-claw: role Agent preset configuration updated')
+      }
       if (timerChanged) {
         ctx.logger.info(`dsh-channel-claw: configuration updated (idle ${idleMsOf()} ms, min ${minTokensOf()} tokens)`)
         rescheduleAll()
@@ -497,6 +568,7 @@ export function apply(ctx, config = {}) {
 
   ctx.logger.info(`dsh-channel-claw: watching hosted IM sessions (idle ${idleMsOf()} ms, min ${minTokensOf()} tokens)`)
   ctx.logger.info(`dsh-channel-claw: chat commands active (privileged: ${readCommandAccess(config)})`)
+  ctx.logger.info('dsh-channel-claw: role presets active (defaults: claw-admin for admins, claw-user for others)')
 
   /** Release the timers and listeners of this mount. */
   const stop = () => {

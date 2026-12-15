@@ -1,7 +1,7 @@
 {
   "name": "@dsh-channel/dsh-channel-claw",
   "version": "0.1.0",
-  "description": "dsh-channel-claw: idle compaction of IM hosted sessions so the next message starts from a short, cacheable history",
+  "description": "dsh-channel-claw: Claw tools for IM bots (idle compaction, role Agent presets, reasoning effort, commands/permissions, session clearing)",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -13,6 +13,8 @@
   },
   "files": [
     "index.js",
+    "identity.js",
+    "roles.js",
     "commands.js",
     "sessions.js",
     "client.js",
@@ -23,7 +25,8 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.20.0"
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/cordis-plugin-im-core": "5.0.1"
   },
   "dsh": {
     "bundle": {
