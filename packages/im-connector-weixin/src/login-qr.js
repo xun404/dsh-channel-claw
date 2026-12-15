@@ -5,6 +5,18 @@
  * `get_qrcode_status` then reports scanning progress and finally the bot credentials. Every failure is a
  * {@link WeixinProvisionError} whose `code` reaches the Bots page as the provisioning failure reason.
  *
+ * Design notes:
+ * - **The Bots page owns the UI; this module only reports.** `notify` carries the QR URL and progress lines, and
+ *   `WeixinProvisionError.code` is the stable reason the page maps to guidance. No HTML/text is stored here.
+ * - **Only retryable transport failures loop.** A status poll that times out or hits a transient network error is
+ *   retried after a one-second pause; a non-retryable API error, expiry, denial, or a phone verification challenge is
+ *   terminal for this attempt so the user gets an immediate, accurate reason instead of a spinner.
+ * - **The redirect host is adopted live.** While polling, the backend may answer `scaned_but_redirect` with a new
+ *   host; `onHost` updates the API client immediately and `captureBaseUrl` hands the final root back to be stored in
+ *   the bot's options, because the token is issued by that host.
+ * - **`confirmed` is the only success.** It returns the credential triple and the effective base URL; every other
+ *   shape falls through to another poll, so an unknown backend status cannot be mistaken for a login.
+ *
  * @module @dsh-channel/im-connector-weixin/login-qr
  */
 
@@ -82,6 +94,9 @@ export async function waitForWeixinLogin({ api, botType, signal, notify, onHost,
       status = await api.getQrcodeStatus({ qrcode, signal })
     } catch (error) {
       if (signal?.aborted) throw new WeixinProvisionError('cancelled', '登录已取消')
+      // Transient failures keep the QR alive; a definitive API answer (expired code, malformed request) is surfaced
+      // immediately. `getQrcodeStatus` already resolves a client-side poll timeout as `wait`, so this branch is for
+      // real transport errors.
       if (error instanceof WeixinApiError && error.kind !== 'retryable') {
         throw new WeixinProvisionError('network', `二维码状态查询失败：${error.message}`)
       }
@@ -92,14 +107,19 @@ export async function waitForWeixinLogin({ api, botType, signal, notify, onHost,
       case 'wait':
         break
       case 'scaned':
+        // Announce the scan once; repeated polls in this state would spam the notice list.
         if (!announcedScan) {
           announcedScan = true
           notify({ message: '已扫码，请在手机上确认登录' })
         }
         break
       case 'scaned_but_redirect':
+        // The account's bot lives on another API host; follow it before the user confirms so the token is issued by
+        // the host we will actually talk to.
         if (status.redirectHost) onHost(`https://${status.redirectHost}`)
         break
+      // The phone-verification variants are grouped as one terminal reason: the QR flow has no input field for a
+      // PIN here, so the user completes verification in WeChat and scans a fresh code (Bots page shows the message).
       case 'need_verifycode':
       case 'confirmed_but_need_verifycode':
       case 'verify_code_blocked':
@@ -109,6 +129,8 @@ export async function waitForWeixinLogin({ api, botType, signal, notify, onHost,
       case 'expired':
         throw new WeixinProvisionError('expired', '二维码已过期，请重新获取')
       case 'confirmed':
+        // Prefer the base URL the status answer names; fall back to the host we adopted while polling. The caller
+        // stores this in the bot's options so a restart does not go back to the default root.
         return {
           ...(status.botToken ? { botToken: status.botToken } : {}),
           ...(status.botId ? { botId: status.botId } : {}),

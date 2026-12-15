@@ -5,6 +5,22 @@
  * connector's registered platforms, renders `provision()` notices (the login QR code) while a bot is created, and
  * runs every enabled bot as one {@link WeixinBot} instance with the connector-provided configuration.
  *
+ * Design notes:
+ * - **`options` schema vs adapter config.** Only platform-level choices (API/CDN roots, bot type, route tag) live in
+ *   the bot's stored options; adapter tunables (timeouts, reconnect, media policy) stay schema defaults inside the
+ *   adapter so the Bots form does not expose twenty engineering knobs. Both `options` and `adapterConfig` pass the
+ *   four platform fields through, and `resolveConfig` fills the rest.
+ * - **`satoriId` is `weixin:<appId>`.** The adapter registers its Satori self id the same way, and every inbound
+ *   `satori:` media URL embeds that id, so a profile with two Weixin bots addresses the right instance.
+ * - **Provisioning starts unauthenticated.** A bot being created has no token yet, so `provision` builds an API
+ *   client with `token: ''`; `getBotQrcode`/`getQrcodeStatus` are the two routes that do not need one. The polling
+ *   callback adopts a redirect host through `api.setBaseUrl` and `captureBaseUrl` records the final root into the
+ *   stored options, so the restarted adapter talks to the host the login actually chose.
+ * - **`owner` is the scanning user's `ilink_user_id`.** Storing it as the bot owner is what lets the default
+ *   "Only me" admission rule match the person who scanned the code, without asking the user to copy an id.
+ * - **`check` is delegated** to `readiness.js` with an injectable `createApi`, so the test seam never has to touch
+ *   the network and the platform object stays a thin declarative registration.
+ *
  * @module @dsh-channel/im-connector-weixin/platform
  */
 
@@ -53,6 +69,7 @@ export function weixinPlatform(deps = {}) {
       }
     },
     async provision(session) {
+      // No bot token exists yet; only the QR routes run on this unauthenticated client.
       const api = createApi({
         baseUrl: session.options.baseUrl,
         token: '',
@@ -66,6 +83,8 @@ export function weixinPlatform(deps = {}) {
         notify: notice => session.notify(notice),
         onHost: next => api.setBaseUrl(next),
       })
+      // A confirmed login that lacks the credential pair cannot produce a working bot; report it as an expired
+      // provision so the Bots page retries the QR flow instead of saving a bot without a secret.
       if (!login.botId || !login.botToken) throw new WeixinProvisionError('expired', '微信登录未返回机器人凭据')
       return {
         appId: login.botId,
@@ -80,6 +99,7 @@ export function weixinPlatform(deps = {}) {
       }
     },
     async check(bot, options, secret, signal) {
+      // Readiness goes through the same injected client factory so tests can answer with a canned `getconfig`.
       return checkWeixinReadiness({ bot, options, secret, signal, createApi })
     },
   }
