@@ -42,6 +42,15 @@
  * entries and rule values are free-form ids/levels from the operator; the host validates nothing here because
  * matching happens against real message senders, and an unknown rule key is ignored by the command layer.
  *
+ * ## Bot-sessions section
+ *
+ * The fourth section lists each connector bot's dispatcher session and offers a one-click clear (per bot and for all
+ * bots). Listing and clearing go through the Host's authenticated same-origin connection route
+ * `GET/POST /api/claw-tools/sessions` rather than a generated Remote: the row is plain ESM, and the browser already
+ * holds an authenticated same-origin connection. The Host resets sessions with the native `im.sessions.reset`
+ * (equivalent to `/new`); this page only confirms the result and reloads the list. When the route is absent (a
+ * non-web composition) or the request fails, the section explains the failure instead of hiding the button.
+ *
  * ## Units and drafts
  *
  * The Host stores `idleMs` in milliseconds while a person thinks in minutes. The page converts at the boundary
@@ -135,6 +144,24 @@ window.__ModuleLoader__.load({
       permReset: '恢复默认权限',
       permSaved: '已保存，立即生效',
       permHint: '管理员名单与权限规则即时生效；清空名单时请先确认机器人所有者可用（或保留一条管理员 ID）。',
+      sessionSection: '机器人会话',
+      sessionIntro: '一键清除机器人对话的会话上下文（dispatcher）：清除后相当于在聊天里发送 /new，下一次消息会开启全新的上下文。不会删除历史日志，也不会改动机器人配置、登录凭据或聊天准入。',
+      sessionLoading: '正在读取机器人会话…',
+      sessionLoadError: '读取机器人会话失败：{message}',
+      sessionRefresh: '刷新会话状态',
+      sessionInfo: '会话：{id} · 绑定 {chats} 个聊天 · {status}',
+      sessionNoSession: '暂无会话（机器人还没有收到过消息，或尚未配置回答 Agent）。',
+      sessionStatusRunning: '运行中',
+      sessionStatusIdle: '在线空闲',
+      sessionStatusCold: '未连接（冷会话）',
+      sessionClearOne: '清除此会话',
+      sessionClearAll: '一键清除全部机器人会话',
+      sessionClearing: '正在清除…',
+      sessionCleared: '已清除 {count} 个机器人会话，下一轮消息将使用新上下文。',
+      sessionNothing: '没有可清除的会话。',
+      sessionClearError: '清除会话失败：{message}',
+      sessionHint: '清除按钮只作用于当前机器人列表中的 dispatcher 会话，等同原生 /new；正在运行的回合会被取消。',
+      sessionNoBots: '当前没有机器人。',
     }
     const en = {
       summary: 'Compacts after {minutes} min idle · skips below {tokens} tokens',
@@ -196,6 +223,24 @@ window.__ModuleLoader__.load({
       permReset: 'Reset command permissions',
       permSaved: 'Saved; takes effect immediately',
       permHint: 'The admin list and rules apply immediately. When clearing the list, keep at least one admin id unless the bot has a recorded owner.',
+      sessionSection: 'Bot sessions',
+      sessionIntro: 'Clear one or all bot conversation contexts (dispatcher sessions) in one click. Clearing is equivalent to sending /new in the chat: the next message starts a fresh context. History logs are kept; bot configuration, credentials and chat access are untouched.',
+      sessionLoading: 'Reading bot sessions…',
+      sessionLoadError: 'Reading bot sessions failed: {message}',
+      sessionRefresh: 'Refresh sessions',
+      sessionInfo: 'Session: {id} · {chats} chat(s) bound · {status}',
+      sessionNoSession: 'No session yet (the bot has not received a message, or has no answering agent configured).',
+      sessionStatusRunning: 'running',
+      sessionStatusIdle: 'online, idle',
+      sessionStatusCold: 'cold (not connected)',
+      sessionClearOne: 'Clear session',
+      sessionClearAll: 'Clear all bot sessions',
+      sessionClearing: 'Clearing…',
+      sessionCleared: 'Cleared {count} bot session(s); the next message starts a new context.',
+      sessionNothing: 'Nothing to clear.',
+      sessionClearError: 'Clearing sessions failed: {message}',
+      sessionHint: 'Clear buttons only touch dispatcher sessions of the listed bots, equivalent to native /new; a running turn is cancelled.',
+      sessionNoBots: 'No bots.',
     }
 
     /** Interpolate one dictionary entry; unknown keys stay visible so a missing translation is noticeable in review. */
@@ -254,6 +299,35 @@ window.__ModuleLoader__.load({
     const pageServices = {
       loadBots: undefined,
       loadCatalog: undefined,
+    }
+
+    /** Authenticated same-origin route the Host plugin registers for bot-session listing/clearing. */
+    const SESSIONS_PATH = '/api/claw-tools/sessions'
+
+    /** Fetch the bot-session list from the Host route; non-2xx and protocol errors reject with a readable message. */
+    async function fetchBotSessions() {
+      const response = await fetch(SESSIONS_PATH, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+      })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const body = await response.json()
+      if (!body || body.ok !== true || !Array.isArray(body.bots)) throw new Error('unexpected response')
+      return body.bots
+    }
+
+    /** Ask the Host to clear one bot's session (sourceId) or all listed bots (undefined); resolves the result body. */
+    async function clearBotSessions(sourceId) {
+      const response = await fetch(SESSIONS_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(sourceId === undefined ? {} : { sourceId }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok || body.ok !== true) throw new Error(body && body.error ? body.error : `HTTP ${response.status}`)
+      return body
     }
 
     /** Reject after `ms` so the page never hangs on a stream that does not answer. */
@@ -382,6 +456,7 @@ window.__ModuleLoader__.load({
       actions: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
       primary: (disabled) => ({ height: '32px', padding: '0 14px', borderRadius: '8px', border: '1px solid transparent', background: disabled ? 'var(--dsw-alias-state-idle-primary)' : 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)', fontSize: '13px', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.7 : 1 }),
       secondary: (disabled) => ({ height: '32px', padding: '0 14px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1 }),
+      danger: (disabled) => ({ height: '32px', padding: '0 14px', borderRadius: '8px', border: '1px solid var(--dsw-alias-state-error-primary)', background: 'transparent', color: 'var(--dsw-alias-state-error-primary)', fontSize: '13px', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1 }),
       ok: { color: 'var(--dsw-alias-state-success-primary)', fontSize: '12px' },
       note: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
     }
@@ -419,6 +494,14 @@ window.__ModuleLoader__.load({
       const [permDraft, setPermDraft] = React.useState(() => permissionDraftFrom(state))
       const [permStatus, setPermStatus] = React.useState('idle')
       const [permMessage, setPermMessage] = React.useState('')
+      // Bot-session section state: list loaded from the Host route, plus the id/state of an in-flight clear.
+      const [sessionsState, setSessionsState] = React.useState('loading')
+      const [botSessions, setBotSessions] = React.useState([])
+      const [sessionsError, setSessionsError] = React.useState('')
+      const [sessionBusy, setSessionBusy] = React.useState('')
+      const [sessionStatus, setSessionStatus] = React.useState('idle')
+      const [sessionMessage, setSessionMessage] = React.useState('')
+      const [sessionsTick, setSessionsTick] = React.useState(0)
 
       // Re-sync the drafts whenever the Host accepts a new revision: under the page's serial write queue every
       // accepted write (this page's save/reset or another surface's edit) bumps the revision, so this is the single
@@ -465,6 +548,27 @@ window.__ModuleLoader__.load({
         })()
         return () => { cancelled = true }
       }, [reloadTick])
+
+      // Load the bot-session list from the authenticated Host route. The tick reloads it after a clear or a manual
+      // refresh; a previous result stays out of the way while loading (the list renders the loading line instead).
+      React.useEffect(() => {
+        let cancelled = false
+        setSessionsState('loading')
+        setSessionsError('')
+        void (async () => {
+          try {
+            const list = await fetchBotSessions()
+            if (cancelled) return
+            setBotSessions(list)
+            setSessionsState('ready')
+          } catch (error) {
+            if (cancelled) return
+            setSessionsError(error && error.message ? error.message : String(error))
+            setSessionsState('error')
+          }
+        })()
+        return () => { cancelled = true }
+      }, [sessionsTick])
 
       // The row's one-liner in list views: derive it from the accepted values, not the draft, so a summary never
       // shows unsaved edits. A summary rendered while the form is still loading uses the documented defaults.
@@ -653,6 +757,65 @@ window.__ModuleLoader__.load({
         h('option', { value: 'all' }, t('permRuleAll')),
         h('option', { value: 'admins' }, t('permRuleAdmins'))),
       )
+
+      const sessionCsrf = sessionBusy !== ''
+
+      // Clear one bot's session or every listed bot's session. The Host resets dispatcher sessions with the native
+      // IM reset; the page only reloads the list afterwards and reports how many were cleared (or that none existed).
+      const clearSessions = async (sourceId) => {
+        if (sessionCsrf) return
+        setSessionBusy(sourceId === undefined ? 'all' : sourceId)
+        setSessionStatus('idle')
+        setSessionMessage('')
+        try {
+          const result = await clearBotSessions(sourceId)
+          const count = Number.isFinite(result.count) ? result.count : 0
+          setSessionStatus('saved')
+          setSessionMessage(count > 0 ? t('sessionCleared', { count }) : t('sessionNothing'))
+          setSessionsTick(tick => tick + 1)
+        } catch (error) {
+          setSessionStatus('failed')
+          setSessionMessage(t('sessionClearError', { message: error && error.message ? error.message : String(error) }))
+        } finally {
+          setSessionBusy('')
+        }
+      }
+
+      /** Render one bot's session row: identity, session details and its own one-click clear button. */
+      const renderSessionRow = (bot) => {
+        const session = bot && bot.session ? bot.session : null
+        const sourceId = bot && typeof bot.sourceId === 'string' ? bot.sourceId : ''
+        const label = bot.label || bot.botId || sourceId
+        const meta = [bot.platform, bot.botId].filter(Boolean).join(' · ')
+        const statusText = session === null
+          ? ''
+          : session.status === 'running' ? t('sessionStatusRunning')
+            : session.status === 'idle' ? t('sessionStatusIdle') : t('sessionStatusCold')
+        const info = session === null
+          ? t('sessionNoSession')
+          : t('sessionInfo', {
+              id: session.sessionId,
+              chats: Array.isArray(session.bindings) ? session.bindings.length : 0,
+              status: statusText,
+            })
+        const busyHere = sessionBusy === sourceId
+        return h('div', { style: styles.botRow, key: sourceId },
+          h('div', { style: styles.labelRow },
+            h('span', { style: styles.label }, label),
+            meta ? h('span', { style: styles.meta }, meta) : null,
+            session !== null && session.status === 'running' ? h('span', { style: styles.badge }, t('sessionStatusRunning')) : null,
+          ),
+          h('p', { style: session === null ? styles.hint : styles.meta }, info),
+          h('div', { style: styles.actions },
+            h('button', {
+              type: 'button',
+              style: styles.danger(sessionCsrf || session === null),
+              disabled: sessionCsrf || session === null,
+              onClick: () => { void clearSessions(sourceId) },
+            }, busyHere ? t('sessionClearing') : t('sessionClearOne')),
+          ),
+        )
+      }
 
       /**
        * Render one bot row: its label, platform/model route, override marker and the effort control.
@@ -902,6 +1065,36 @@ window.__ModuleLoader__.load({
             permStatus === 'failed' || permStatus === 'refused' ? h('span', { style: styles.error, role: 'alert' }, permMessage) : null,
           ),
           h('p', { style: styles.hint }, t('permHint')),
+        ),
+        h('section', { style: styles.section, 'aria-label': t('sessionSection') },
+          h('div', { style: styles.labelRow },
+            h('h3', { style: styles.heading }, t('sessionSection')),
+            h('button', {
+              type: 'button',
+              style: styles.secondary(sessionsState === 'loading' || sessionCsrf),
+              disabled: sessionsState === 'loading' || sessionCsrf,
+              onClick: () => setSessionsTick(tick => tick + 1),
+            }, t('sessionRefresh')),
+          ),
+          h('p', { style: styles.hint }, t('sessionIntro')),
+          sessionsState === 'loading'
+            ? h('p', { style: styles.hint }, t('sessionLoading'))
+            : sessionsState === 'error'
+              ? h('p', { style: styles.error, role: 'alert' }, t('sessionLoadError', { message: sessionsError }))
+              : botSessions.length === 0
+                ? h('p', { style: styles.hint }, t('sessionNoBots'))
+                : h('div', { style: styles.botList }, botSessions.map(renderSessionRow)),
+          h('div', { style: styles.actions },
+            h('button', {
+              type: 'button',
+              style: styles.danger(sessionCsrf || sessionsState !== 'ready' || !botSessions.some(bot => bot && bot.session !== null)),
+              disabled: sessionCsrf || sessionsState !== 'ready' || !botSessions.some(bot => bot && bot.session !== null),
+              onClick: () => { void clearSessions(undefined) },
+            }, sessionBusy === 'all' ? t('sessionClearing') : t('sessionClearAll')),
+            sessionStatus === 'saved' ? h('span', { style: styles.ok, role: 'status' }, sessionMessage) : null,
+            sessionStatus === 'failed' ? h('span', { style: styles.error, role: 'alert' }, sessionMessage) : null,
+          ),
+          h('p', { style: styles.hint }, t('sessionHint')),
         ),
         !writable ? h('p', { style: styles.note }, t('readonly')) : null,
         h('p', { style: styles.note }, t('restartHint')),
