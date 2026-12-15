@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Weixin channel",
+    "description": "Add Weixin bots by scanning a QR code on the Bots page; an agent session answers each bot's chats, with text, pictures and files.",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@dsh-channel/im-adapter-weixin",
+  "version": "0.1.0",
+  "description": "Weixin (iLink bot) adapter for the DeepSeek Harness IM subsystem",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/cordis-plugin-im-core": "5.0.1",
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1",
+    "zod": "4.6.6"
+  }
+}

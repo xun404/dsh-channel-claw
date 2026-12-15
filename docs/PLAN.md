@@ -1,0 +1,419 @@
+# DSH 飞书 / 微信通道接入规划（dsh-channel）
+
+> 状态：**已实施**（2026-12-14）。微信平台组件已开发、安装并离线验证；飞书通道复用官方 IM 栈，由使用者自行验证。
+> 运行环境：DeepSeek Harness `0.3.0-rc.1`（web profile，GUI `http://192.168.11.105:3080`）
+> 参考仓库：`ref-openclaw-lark/`、`ref-openclaw-weixin/`（仅作协议与行为参考，**不随交付物发布**）
+
+---
+
+## 0. 实施结果摘要（先看这里）
+
+| 项 | 结果 |
+|---|---|
+| 官方 IM 栈 | 已安装 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.1`（IM Host、Bots 页、飞书/QQ 平台），`application: applied`，全部行 `fiberPhase: active` |
+| 微信适配器 | `@dsh-channel/im-adapter-weixin`：iLink 协议、长轮询、发送、媒体 CDN（AES-128-ECB）、入站解码、`text` 模式、`satori:` 资源 |
+| 微信平台 | `@dsh-channel/im-connector-weixin`：`ctx.imConnector` 注册 `weixin`、扫码 provision、`getconfig` 就绪检查 |
+| 可安装 Bundle | `@dsh-channel/dsh-weixin`：已安装进 web profile，行 `include:im-connector-weixin` 为 `active` |
+| 配置页面 | 官方 **Bots** 页（独立页面）：Add bot（扫码/凭据）、Edit 准入与回答 Agent、Check setup、Replace secret、Remove；密钥存凭据库 |
+| 离线验证 | `node --test tests/weixin.test.mjs tests/mount.test.mjs` → **12/12 通过**（含真实 Cordis+Satori 挂载） |
+| 真实接口验证 | 已对 `ilinkai.weixin.qq.com` 实测：二维码接口返回登录 URL（`bot_type=3`），provision 通知与取消正常；无效 token 的 `getconfig` 返回 `errcode -14`，就绪检查识别为 `auth` |
+| 待使用者完成 | 在 Bots 页点 Add bot → Weixin → 扫码 → 选回答 Agent → 微信内发消息验证；飞书通道由使用者用官方 bundle 自行验证 |
+| openclaw | 交付代码零依赖、零引用（`grep -ri openclaw packages/` 为空） |
+
+---
+
+## 1. 目标与非目标
+
+### 1.1 目标
+
+1. **飞书通道**：DSH 能正常收发飞书自建应用的消息——单聊、群聊 @ 机器人、文本/富文本/图片/文件、流式卡片回复、多机器人（多应用）并存。
+2. **微信通道**：把腾讯 iLink 微信机器人渠道接入 DSH，能力对齐飞书：扫码登录、收发消息、图片/文件、断线重连、多账号。
+3. **融合为一个项目、一套插件**：同一仓库内提供 `dsh-feishu`、`dsh-weixin` 两个平台实现，最终安装为**一个融合 Bundle**，在 Plugins 页统一管理。
+4. **彻底移除 openclaw**：交付代码不依赖 `openclaw`、`openclaw/plugin-sdk` 或 openclaw 的配置文件/运行时；两个参考仓库只用于协议对照。
+5. **独立配置页面**：每个通道的配置（凭据、准入名单、回答机器人/模型/工作目录）在 GUI 内完成，不再手改配置文件。
+
+### 1.2 非目标（首版）
+
+- 不移植 openclaw-lark 的 38 个飞书业务工具（文档/多维表格/日历/任务等）。飞书文档类能力已由官方 `@deepseek-ai/dsh-feishu`（`lark-cli` + skills）提供，按需叠加即可。
+- 不做飞书 Webhook 事件回调（官方 IM 方案是长连接 WebSocket；Webhook 作为后续可选项）。
+- 不做个人微信号协议（违反平台条款、极不稳定）；只对接腾讯官方机器人（iLink `bot`）。
+- 不做历史消息回填（官方 bundle 同样不支持自动回填）。
+
+---
+
+## 2. 调研结论
+
+### 2.1 参考仓库现状
+
+| 仓库 | 规模 | 与 openclaw 的耦合 | 可复用部分 |
+|---|---|---|---|
+| `larksuite/openclaw-lark` | ~47k 行 TS，200 文件 | 108 个文件 `import 'openclaw/plugin-sdk'`；ChannelPlugin、runtime.reply/routing/session、agent tools 全依赖 openclaw | 飞书协议行为、卡片流式渲染、消息解析/去重、权限策略、媒体处理 |
+| `Tencent/openclaw-weixin` | ~20k 行 TS，99 文件 | 25 个文件依赖 openclaw；`api/`、`cdn/`、`auth/` 基本独立 | iLink HTTP 协议、二维码登录、AES-128-ECB 媒体上传/下载、context_token、消息类型 |
+
+结论：**不能直接“搬代码”**。openclaw 的 Channel 抽象（routing/reply/session/agent 调度）在 DSH 中并不存在同名层，硬搬需要写一个 openclaw 兼容层，违背“完全移除 openclaw”。
+
+### 2.2 关键发现：DSH 已有官方 IM 子系统
+
+DSH 上游（`deepseek-ai/deepseek-harness` master）自带一套通用 IM 子系统，且已发布到 npm：
+
+| 包 | 版本 | 作用 |
+|---|---|---|
+| `@deepseek-ai/cordis-plugin-im-core` | 5.0.1 | Satori 风格的 `satori` 服务、`Bot`/`Adapter` 抽象、元素树、模式（mode）渲染、流式调度、媒体资源 |
+| `@deepseek-ai/satori-element` | 4.0.1 | 类型化消息元素树（text/markdown/image/quote/at/button…） |
+| `@deepseek-ai/cordis-plugin-im-markdown` | 4.0.1 | `<markdown>` 元素渲染 |
+| `@deepseek-ai/cordis-plugin-im-adapter-lark` | 4.0.1 | **飞书适配器**：长连接 WS、`post`/`card` 两种模式、卡片流式、`card.action.trigger`、租户 token、媒体上传 |
+| `@deepseek-ai/dsh-im` | 0.3.0-rc.1 | IM Host：准入规则、消息入库（每会话 seq）、托管 Agent 会话、dispatcher、`im_*` 工具、`im/activity` |
+| `@deepseek-ai/dsh-im-connector` | 0.3.0-rc.1 | 运行期机器人：平台上注册 → 存储机器人记录/密钥 → 每机器人一个适配器实例 → 提供准入规则 |
+| `@deepseek-ai/dsh-im-connector-lark` | 0.3.0-rc.1 | `lark` 平台：**扫码创建飞书应用**、就绪检查（scope/事件/回调） |
+| `@deepseek-ai/dsh-im-connector-qq` | 0.3.0-rc.1 | `qq` 平台（本项目不需要） |
+| `@deepseek-ai/dsh-client-ui-im-connector` | 0.3.0-rc.1 | **Bots 配置页**（侧边栏独立页面）：扫码/凭据建机器人、编辑准入与回答 Agent、检查、换密钥、删除 |
+| `@deepseek-ai/dsh-im-session-commands` | 0.3.0-rc.1 | 聊天内斜杠命令 `/stop` `/clear` `/new` `/status` `/help` `/compact` |
+| `@deepseek-ai/dsh-im-bundle` | 0.3.0-rc.1 | 上述行的一个 Bundle（实验性，需手动安装） |
+
+安装版本与当前 DSH 完全匹配（`0.3.0-rc.1`，peer `@deepseek-ai/cordis ~4.2.0`），且 web profile 已具备其前置服务：`credentials`、`authorization`、`storage-domain`、`session-persistence`、`attachment-local`、`agent-preset-registry`。
+
+**这意味着：飞书通道无需移植 openclaw-lark，直接复用官方 IM 栈即可；真正要写的是微信平台/适配器，以及把两者融合成一个 Bundle。**
+
+### 2.3 openclaw 概念 → DSH 对照
+
+| openclaw 概念 | DSH 对应 |
+|---|---|
+| `ChannelPlugin`（channel/plugin.ts） | `ImConnectorPlatform` + `Adapter`（core） |
+| `ChannelPlugin.monitor`（WS 收消息） | `Adapter.connect()` / `WsClientBase`（adapter-lark 已实现） |
+| `dispatchInboundMessage` / `runtime.channel.reply` | `ctx.im` 准入 → `im/message` → dispatcher → 托管 Session |
+| channel account/config | `ctx.imConnector` 机器人记录 + `ctx.credentials` 密钥记录 |
+| openclaw agent/tool 注册 | DSH `ctx.agents` / `ctx.tools`（`im_*` 工具由 `dsh-im` 全局挂载） |
+| 卡片流式回复 | adapter `card` 模式 + core `stream` 调度（官方已实现） |
+| 渠道配置文件（openclaw.json） | Bots 页 + 每平台 `plugins.row.config` 配置页 |
+| `ChannelPlugin` 的 onboarding/pairing | `ImConnectorPlatform.provision()`（扫码）+ `access.users/chats` 准入 |
+
+---
+
+## 3. 目标架构
+
+### 3.1 总体结构
+
+```mermaid
+flowchart LR
+  subgraph 飞书
+    F[飞书开放平台<br/>自建应用] -->|长连接 im.message.receive_v1| LA[adapter-lark 官方]
+    LA -->|卡片/文本| F
+  end
+  subgraph 微信
+    W[腾讯 iLink<br/>ilinkai.weixin.qq.com] -->|getupdates 长轮询| WA[adapter-weixin 自研]
+    WA -->|sendmessage / CDN| W
+  end
+
+  subgraph DSH Host
+    LA --> CORE[satori / im-core]
+    WA --> CORE
+    CORE --> IM[dsh-im<br/>准入·入库·Session·im_* 工具]
+    IM --> AG[Agent Session<br/>preset+model+cwd]
+    AG -->|im_reply / im_send / im_send_file| IM
+    CONN[im-connector] -->|每机器人一个适配器实例| LA
+    CONN -->|每机器人一个适配器实例| WA
+    CONN -->|准入规则 im.sources| IM
+    UI[Bots 配置页] -->|Remote imConnector| CONN
+  end
+```
+
+### 3.2 消息流（入站）
+
+1. 平台事件到达适配器：飞书 WS 帧 / 微信 `getupdates` 长轮询返回。
+2. 适配器 `decode` 为 Satori `Session`（`message` 事件），调用 `bot.receive(session)`。
+3. `ctx.emit('satori/receive')` → `dsh-im` 的 intake：按机器人准入规则判断是否入库；写 `im_messages`（含 eventId 去重、每会话递增 `seq`），然后 ACK 平台。
+4. `im/message` waterfall：先跑 `im-session-commands`（`/stop` 等），未命中则交给该机器人 `access.dispatch` 配置的 dispatcher。
+5. dispatcher 通过 `ctx.im.sessions.ensure()` 找到/创建托管 Session，把格式化后的消息（`<im-message seq=… from=…>`）投递为 `steer|followup|inject`。
+6. Agent 回复：调用 `im_reply`/`im_send`/`im_send_file` → `ctx.im.send` → 适配器 `sendPayload` → 平台。`operationId` 保证重试幂等。
+
+> ⚠️ 官方 bundle 不挂 turn renderer：**模型必须显式调用 `im_reply`/`im_send` 才会把内容发到聊天**。这是 IM 里的“回答姿势”，Web 端流式渲染不参与 IM 回复。
+
+### 3.3 消息流（出站/流式）
+
+- 飞书：`card` 模式原生流式（`cardStreaming: true`，原地 PATCH 卡片），可显示工具调用/推理状态。
+- 微信：iLink 只支持普通消息发送；首版**只做 final 发送**（模型用 `im_reply` 回复），不做原地编辑/流式（`modeOrder: ['text']`，无 `streamDriver`）。若后续确认平台支持编辑，可再加 `editPayload`。
+
+### 3.4 仓库/包结构（实际交付）
+
+```
+dsh-channel/
+├── package.json / pnpm-workspace.yaml
+├── packages/
+│   ├── im-adapter-weixin/       # @dsh-channel/im-adapter-weixin
+│   │   ├── src/index.js         # 导出适配器类与协议工具
+│   │   ├── src/bot.js           # Adapter：connect/disconnect、sendPayload、getResource、classify
+│   │   ├── src/api.js           # iLink HTTP 客户端（getupdates/sendmessage/qrcode/uploadurl）
+│   │   ├── src/cdn.js           # AES-128-ECB 媒体上传/下载
+│   │   ├── src/decode.js        # 入站消息 → IM core Session（结构化元素树）
+│   │   ├── src/modes/text.js    # 文本模式 + 每媒体一条消息
+│   │   └── src/config.js        # schemastery Config
+│   ├── im-connector-weixin/     # @dsh-channel/im-connector-weixin
+│   │   ├── src/index.js         # apply: ctx.imConnector.registerPlatform(weixinPlatform)
+│   │   ├── src/platform.js      # options / satoriId / adapterConfig / provision / check
+│   │   ├── src/login-qr.js      # 扫码登录（get_bot_qrcode + get_qrcode_status）
+│   │   └── src/readiness.js     # getconfig 就绪检查
+│   └── dsh-weixin/              # @dsh-channel/dsh-weixin（可安装 Bundle）
+│       ├── cordis.patch.yml     # 只插入 im-connector-weixin 行
+│       ├── index.js             # 转出平台插件 apply
+│       ├── locale/{zh,en}.json  # 插件页标题/描述/详情
+│       ├── docs/DETAIL.md
+│       └── icon.svg
+├── tests/                       # 离线测试（假 iLink 服务 + 真实 Cordis 挂载）
+└── docs/PLAN.md                 # 本文件
+```
+
+命名与融合方式：飞书由官方 `@deepseek-ai/dsh-im-bundle` 提供；本仓库的 `dsh-weixin` 作为独立 Bundle 叠加安装（只插入 `weixin` 平台行），两者共用同一个 IM Host 和同一个 Bots 页，达到“一套 IM、两个通道”的融合效果，且不存在重复行冲突。
+
+命名策略（同时满足“dsh-feishu / dsh-weixin 融合成一个插件”）：
+
+- **平台插件**：`@dsh-channel/im-connector-weixin`（微信平台）、复用官方 `@deepseek-ai/dsh-im-connector-lark`（飞书平台）。
+- **融合 Bundle**：`@dsh-channel/dsh-im-channels`，Plugins 页显示为「飞书 / 微信通道」，一次安装同时提供两个通道与统一 Bots 页。
+- 如需“单通道安装”，后续可再加 `dsh-feishu` / `dsh-weixin` 两个薄 Bundle，仅插入各自平台行；它们与融合 Bundle 二选一安装（共用行 id 冲突，文档会写清楚）。
+
+---
+
+## 4. 飞书通道方案（复用官方 IM 栈）
+
+### 4.1 安装与启用
+
+安装融合 Bundle（或先单独装官方 `@deepseek-ai/dsh-im-bundle` 做基线验证）：
+
+```sh
+# 方式一（推荐，最终形态）
+dsh plugin --profile web add ./packages/dsh-im-channels
+# 方式二（仅基线验证）
+dsh plugin --profile web add @deepseek-ai/dsh-im-bundle
+```
+
+启用后 GUI 侧边栏出现 **Bots** 页；Plugins 页出现「飞书 / 微信通道」Bundle。
+
+### 4.2 创建飞书机器人
+
+1. Bots → Add bot → 选 `Feishu / Lark` → 填写名称 → 选产品 `feishu`/`lark` → 选回答 Agent（preset/model/工作目录，可稍后补）。
+2. 连接方式选 **Scan QR code**：页面展示飞书授权页二维码；手机飞书扫码 → 确认创建应用。
+   - 平台自动为应用添加所需权限：`im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly`、`im:resource`；
+   - 自动订阅事件 `im.message.receive_v1` 与回调 `card.action.trigger`；
+   - 创建者 open_id 自动写入准入名单（`admitOwner`）。
+3. 也可选 **Use existing credentials**：填写已有应用的 App ID / App Secret（密钥进凭据库，不进配置文件）。
+4. 创建完成后点 **Check setup**，按提示补齐：版本未发布、权限未批、事件未订阅、回调未订阅。
+
+### 4.3 回答与群聊
+
+- 每个机器人 = 一个飞书应用 = 一条长连接；单聊/群聊都可，群聊需把机器人拉进群并 `@` 它。
+- 消息 → dispatcher 会话 → 模型用 `im_reply` / `im_send` / `im_send_file` 回答。
+- 支持飞书交互卡片回调（按钮点击回到会话）；支持引用回复（quote）、图片/文件、合并转发读取。
+- 卡片流式：`cardStreaming: true`（默认）原地更新卡片；不需要可在机器人 options 关掉。
+
+### 4.4 验收标准（飞书）
+
+- [ ] 扫码创建应用成功，Bots 页状态 `running`。
+- [ ] 单聊发送“你好”，模型回复出现在飞书；`/help`、`/status`、`/new` 生效。
+- [ ] 群聊中 @机器人 可回答；未 @ 时不触发（按准入规则）。
+- [ ] 发送图片/文件，`im_read_image` / `im_read_file` 可读。
+- [ ] 长回答以卡片流式/完整消息呈现，不截断、无乱码。
+- [ ] 重启 DSH 后机器人自动恢复，会话历史可继续（`$DSH_HOME` 持久化）。
+- [ ] `Check setup` 报告 `ready`。
+- [ ] 全仓 `grep -r openclaw` 在交付包中为 0。
+
+---
+
+## 5. 微信通道方案（自研平台 + 适配器）
+
+### 5.1 协议要点（来自 `ref-openclaw-weixin`，已核对源码）
+
+| 能力 | 端点 / 机制 |
+|---|---|
+| 基础地址 | 默认 `https://ilinkai.weixin.qq.com`（登录成功后服务端可能下发 `baseurl`，需持久化） |
+| 请求头 | `Authorization: Bearer <bot_token>`、`AuthorizationType: ilink_bot_token`、`X-WECHAT-UIN`（随机 uint32 的 base64）、`iLink-App-Id: bot`、`iLink-App-ClientVersion`（版本编码）、可选 `SKRouteTag` |
+| 公共体 | `base_info: { channel_version, bot_agent }` |
+| 扫码登录 | `GET /ilink/bot/get_bot_qrcode?bot_type=bot` → `{ qrcode, qrcode_img_content }`；`GET /ilink/bot/get_qrcode_status?qrcode=…` 长轮询直到 `confirmed` → `{ bot_token, ilink_bot_id, ilink_user_id, baseurl }` |
+| 收消息 | `POST /ilink/bot/getupdates`（长轮询，默认 35s；带同步游标）→ 消息列表（TEXT/IMAGE/VOICE/FILE/VIDEO） |
+| 发消息 | `POST /ilink/bot/sendmessage`（文本内容 + 该消息的 `context_token`） |
+| 媒体上传 | `POST /ilink/bot/getuploadurl` 拿上传参数 → AES-128-ECB 加密后 PUT 到 CDN |
+| 媒体下载 | CDN URL + AES 解密（图片/文件/语音/视频） |
+| 会话保活 | `POST /ilink/bot/msg/notifystart` / `notifystop`；`getConfig` 拉取服务端配置 |
+| 失效 | 特定 errcode（如 token 过期）→ 暂停会话、要求重新扫码 |
+
+### 5.2 适配器设计（`@dsh-channel/im-adapter-weixin`）
+
+实现 IM core 的 `Adapter<WeixinConfig, { text: Mode }>`：
+
+```ts
+export interface WeixinConfig {
+  baseUrl: string            // 默认 https://ilinkai.weixin.qq.com
+  cdnBaseUrl?: string
+  token: string              // bot_token（由 connector 以 secret 传入）
+  routeTag?: string          // SKRouteTag
+  botType: 'bot'
+  longPollTimeoutMs: number  // 默认 35_000
+  reconnect: { retryTimes: number; retryInterval: number; retryLazy: number }
+  media: { download: boolean; maxBytes: number }
+}
+```
+
+| 成员 | 实现 |
+|---|---|
+| `id` / `platform` / `adapterName` | `weixin:<ilink_bot_id>` / `weixin` / `weixin` |
+| `connect()` / `disconnect()` | 启动/停止 `getupdates` 长轮询循环：成功 → 处理消息、更新游标；连续失败 3 次 → 退避 30s 重连；收到关停信号 → 停止并 `notifystop` |
+| `decode` | `WeixinMessage` → `InboundMessage`：text（含被 @ 判定）、image/file/voice/video 元素（`satori:weixin/<botId>/…` 资源 URL）、引用（`ref_msg` + quote store）、合并/转发（如平台提供） |
+| `modes.text` | 注册 `text`/`markdown`/`br`/`image`/`file` 等元素；`serialize` → `sendmessage` 请求体；markdown 降级为纯文本（首版不做富文本） |
+| `upload` | `getuploadurl` + AES-128-ECB 加密上传；`resourceScope` 用 `bot id` |
+| `sendPayload` | `sendmessage`（文本/媒体），带 `context_token`、`idempotencyKey`（作为客户端消息 id） |
+| `editPayload` / `deletePart` | 首版不实现（微信不支持可靠编辑）；core 自动退化为 final 策略 |
+| `classify` | 把 HTTP/业务 errcode 映射到 `PlatformError`：`retryable`（网络/5xx/限流）、`auth`（token 失效 → 通知 connector 重新登录）、`limit`（超长文本切分）、`invalid`、`fatal` |
+| `receive` 去重 | 同一条消息重投递按 `message_id` 去重（im host 也按 eventId 去重，双保险） |
+
+### 5.3 平台插件设计（`@dsh-channel/im-connector-weixin`）
+
+```ts
+ctx.effect(() => ctx.imConnector.registerPlatform({
+  id: 'weixin',
+  options: z.object({ baseUrl: z.string().default(DEFAULT_BASE_URL), routeTag: z.string() }),
+  adapter: WeixinBot,                       // 适配器插件（default export）
+  satoriId: appId => `weixin:${appId}`,     // appId = ilink_bot_id
+  adapterConfig: (bot, options, secret) => ({ ...options, token: secret }),
+  provision: async (session) => { /* 扫码流程 */ },
+  check: async (bot, options, secret, signal) => { /* token 健康检查 */ },
+}))
+```
+
+**扫码流程（provision）**：
+
+1. `get_bot_qrcode?bot_type=bot` → `qrcode_img_content`（登录 URL）。
+2. `session.notify({ message: '请用微信扫码登录机器人', url: qrcodeImgContent })` → Bots 页把它渲染成二维码（URL 必须是 HTTPS；微信域名满足）。
+3. 循环 `get_qrcode_status` 长轮询：`wait`/`scaned` 继续；`need_verifycode` → `session.prompt({ type: 'text', ... })` 让用户输入手机 PIN 后继续（该能力 Bots 页当前会拒绝 prompt 并结束流程——因此首版遇到 `need_verifycode` 直接返回“请重试/换扫码人”，后续再评估）；`scaned_but_redirect` → 切换 host；`expired` → 抛错（页面显示“重新获取二维码”）；`confirmed` → 拿到 `bot_token`、`ilink_bot_id`、`ilink_user_id`、`baseurl`。
+4. 返回 `{ appId: ilink_bot_id, secret: bot_token, owner: ilink_user_id, options: { baseUrl, routeTag } }`；connector 存机器人记录 + 凭据记录，`admitOwner` 把扫码人加入准入名单。
+
+**check（就绪检查）**：用 token 调一次轻量 API（如 `getConfig` 或不带消息的 `getupdates` 短超时）→ `ready`；token 失效 → `incomplete`（code `auth`，提示重新扫码）；网络错误 → `unknown`。
+
+### 5.4 微信验收标准
+
+- [ ] Bots → Add bot 出现 `weixin` 平台；扫码后机器人创建成功、状态 `running`。
+- [ ] 微信里给机器人发“你好”，模型回复到微信；`/help`、`/status` 生效。
+- [ ] 发图片/文件可读（`im_read_image`/`im_read_file`），回复可带文件（`im_send_file`）。
+- [ ] 机器人进程重启后自动恢复长轮询，不丢消息（同步游标持久化）。
+- [ ] token 失效后 Bots 页状态可感知，重新扫码（Replace secret）恢复。
+- [ ] Bots 页 Check setup 能区分 `ready` / token 失效 / 网络不可达。
+
+---
+
+## 6. 配置页面设计（“独立配置页面”）
+
+### 6.1 首选：官方 Bots 页（每个机器人一页配置）
+
+侧边栏 **Bots** 是官方独立页面，按平台动态列出机器人，提供：
+
+| 功能 | 说明 |
+|---|---|
+| Add bot | 选平台（`Feishu / Lark`、`weixin`）→ 扫码建应用 或 填 AppID/Secret |
+| 机器人列表 | 名称、平台、运行状态、准入范围、回答 Agent；开关启停 |
+| Edit | 名称、准入（仅我 / 所有人 / 保留名单）、回答 Agent（preset + model + 工作目录） |
+| Check setup | 平台就绪检查，列出缺失项与修复链接 |
+| Replace secret | 换密钥/重新扫码 |
+| Remove | 删除机器人（保留平台应用） |
+
+密钥走 `ctx.credentials` 记录（`im-connector/<botId>`），浏览器永远拿不到明文。
+
+### 6.2 增强：每平台“通道配置页”（按需）
+
+如需要“飞书通道”“微信通道”各自一页（默认参数、连接状态、二维码入口），在融合 Bundle 中增加：
+
+- Host 行导出 `Config`（schemastery）：`{ enabled, defaults: { baseUrl, routeTag, longPollTimeoutMs, cardStreaming } }`
+- Client 模块注册 `plugins.row.config`（key = `<bundle 包名>#<row id>`），通过 `ctx.configForms.get(entryId)` 读写；
+- 页面用 `--dsw-alias-*` 主题变量自绘表单（不依赖 primitives 模块），文案走 `ctx.locale`；
+- 机器人级配置仍在 Bots 页（凭据/准入/回答 Agent 不在配置页里，避免双写）。
+
+页面形态（微信）：
+
+```
+┌ 微信通道 ─────────────────────────────┐
+│ 服务地址  [https://ilinkai.weixin.qq.com] │
+│ 路由标签  [____________]               │
+│ 长轮询超时 [35 s]                      │
+│ 媒体下载   [开]                        │
+│                    [保存] [重置]        │
+│ ─ 机器人 ────────────────────────────  │
+│ 2 个机器人 · 去 Bots 页管理 →          │
+└───────────────────────────────────────┘
+```
+
+飞书通道页同理（默认 `platform=feishu`、`cardStreaming` 等），机器人级仍在 Bots 页。
+
+### 6.3 待确认
+
+官方 Bots 页是否满足“独立配置页面”的要求？是否需要额外的每通道专用页（6.2）？见第 10 节问题 Q3。
+
+---
+
+## 7. 会话、权限与安全
+
+| 主题 | 设计 |
+|---|---|
+| 会话归属 | 每个机器人 × 每个聊天 = 一个托管 Session（`im.sessions.ensure`，key 由浏览器/平台 chat 派生）；`/new` 重置 generation |
+| 回答 Agent | Bots 页选 `agentPreset` + `provider/model` + 绝对 `cwd`；未配置则机器人只收不发 |
+| 准入 | `access.users`（发送者）、`access.chats`（群/会话）、`writable`（是否允许托管会话向该聊天发消息）；默认“仅扫码人” |
+| 工具限制 | dispatcher 支持 `restrict.allow/deny`；建议 IM 场景默认 `deny` 高危工具或配合审批 |
+| 审批 | profile 的 approval 策略生效；无人值守场景建议在机器人 dispatcher 用只读/受限工具集 |
+| 密钥 | 飞书 App Secret / 微信 bot_token 只存 `ctx.credentials` 记录，配置文件与日志不落明文 |
+| 多实例 | IM Host 单进程独占 `$DSH_HOME`（官方限制，写入文档） |
+| openclaw 清理 | 交付包依赖与源码不出现 openclaw；参考仓库仅本地留存并加入 `.gitignore` |
+
+---
+
+## 8. 实施阶段与验收
+
+| 阶段 | 内容 | 交付物 | 验收 |
+|---|---|---|---|
+| **P0 基线（0.5 天）** | 安装官方 `@deepseek-ai/dsh-im-bundle@0.3.0-rc.1` 到 web profile；确认 Bots 页、IM 行加载、无版本冲突 | 环境验证记录 | Bots 页可打开，`ctx.im` 存活，Plugins 页显示 IM Bundle |
+| **P1 飞书跑通（0.5 天）** | 扫码创建飞书应用 → 配 dispatcher → 单聊/群聊收发 → 媒体 → 命令 → 重启恢复 | 飞书验收清单（4.4） | 全部打勾 |
+| **P2 微信适配器（3–5 天）** | `im-adapter-weixin`：api/cdn/decode/text mode/bot/classify；离线单测（mock iLink）；本地长轮询联调 | 包 + 单测 | 单元测试全绿；真实扫码后能收消息、`im_reply` 能发回 |
+| **P3 微信平台插件（1–2 天）** | `im-connector-weixin`：平台注册、扫码 provision、check、adapterConfig | 包 + 手工验收 | Bots 页出现 `weixin`，扫码建机器人成功 |
+| **P4 融合 Bundle（0.5–1 天）** | `dsh-im-channels`：patch 插入官方行 + 两平台；locale/icon/DETAIL；`engines.dsh` | 可安装 Bundle | `install_bundle` 成功；Plugins 页标题/描述/图标正确；两平台同时可用 |
+| **P5 增强与收尾（1 天）** | （可选）每通道配置页 6.2；错误提示与重连优化；文档；删除 ref 仓库、清理 `.npm` 缓存 | 配置页 + 文档 | 页面可保存并生效；交付仓库无 openclaw |
+| **P6 回归与交付（0.5 天）** | 全量验收：飞书 + 微信 + Web 会话 + 重启 + 密钥轮换 | 验收报告 | 所有清单通过 |
+
+合计约 **7–11 个工作日**（不含飞书应用审核等待时间）。
+
+### 关键路径
+
+1. P0 安装验证（决定后续所有 API 是否可用）。
+2. P2 微信适配器（唯一需要从零写的核心；协议细节已核对）。
+3. P1 飞书真机验证（依赖用户提供飞书账号扫码/管理员权限）。
+
+---
+
+## 9. 风险与限制
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 官方 IM 栈标记为 experimental | 升级 DSH 可能破坏兼容 | 固定 `0.3.0-rc.1` 版本 + `engines.dsh`；升级前跑验收 |
+| 微信 iLink 为腾讯内部/机器人接口，无公开稳定文档 | 字段/错误码漂移 | 以参考仓库源码为准做协议层隔离（`api/` 单文件），错误码集中分类；保留 `baseUrl/routeTag` 配置便于切换 |
+| Bots 页拒绝 provision 中的 `prompt` | 微信扫码若要求手机 PIN 验证会失败 | 首版明确提示“换扫码人/重试”；后续在微信配置页内做专用二维码流程（自带页面可支持 PIN 输入） |
+| 群聊默认入库策略 | IM Host 对已准入聊天默认 `store: all`，群消息多会占存储 | 用 `access.chats` 精确限定允许的群；依赖 `maxRecords`/`retentionMs` 上限；后续可给平台 default 增加 addressed 选项 |
+| Agent 不调用 `im_*` 工具就不回复 | 用户以为机器人坏了 | dispatcher guidance 中明确要求“必须用 im_reply 回答”；验收覆盖 |
+| 飞书卡片流式依赖应用权限/版本 | 卡片不更新 | `cardStreaming: false` 回退为一次性卡片；Check setup 提示 |
+| 单进程独占 | 多开 DSH 会抢事件 | 文档写明；不做多实例共享 |
+| 微信媒体 AES/CDN 细节多 | 图片/文件收发失败 | 先文本，媒体按 P2 增量验收；失败降级为“文件已收到但无法下载”的占位提示 |
+
+---
+
+## 10. 待确认问题
+
+1. **飞书通道实现方式**：是否接受直接复用官方 `@deepseek-ai/dsh-im-bundle` / `dsh-im-connector-lark`（推荐，零移植、原生卡片流式），还是要求把 openclaw-lark 的通道逻辑自行重写一遍（工作量大、收益低）？
+2. **微信目标平台**：确认只对接腾讯 iLink 微信机器人（参考仓库同款，`ilinkai.weixin.qq.com`），不做个人微信协议？
+3. **“独立配置页面”口径**：官方 Bots 页（每机器人独立配置，已内置二维码/密钥/准入/Agent）是否满足？还是必须额外做“飞书通道”“微信通道”两个专用页面（6.2 增强项）？
+4. **安装方式**：确认将该融合 Bundle 安装进当前 `web` profile（会改动 profile 的插件列表，需要重启/重载）？是否允许先装官方 `dsh-im-bundle` 做 P0 基线验证？
+5. **飞书验证资源**：是否有可扫码创建自建应用的飞书账号（或已有 App ID/Secret + 管理后台权限）？微信侧是否有可登录的机器人账号？
+6. **工具范围**：首版是否只做消息通道（文本/图片/文件/命令/会话），文档/多维表格/日历等继续用现有 `dsh-feishu`（lark-cli）？
+
+---
+
+## 11. 验证方法（交付时执行）
+
+1. `pnpm -r build && pnpm -r test`：适配器离线单测（mock iLink 响应、AES 往返、模式序列化）。
+2. `plugin_manager` `install_bundle` 本地目录 → 检查返回 `application: applied`、`warnings` 为空。
+3. `cordis_inspect` 确认 `im`/`imConnector`/`weixin` 平台已注册、`Config.listConfigs` 可见平台行。
+4. 浏览器：Bots 页新增/编辑/检查；飞书扫码；微信扫码；发消息验证回答。
+5. 重启 DSH 进程后确认机器人恢复、待投递消息不重复。
+6. 交付包审计：`grep -ri openclaw packages/ && echo FAIL`；`pnpm list --depth 0` 无 openclaw。
+7. 记录未验证项（如需真实飞书/微信账号的项）并如实报告。

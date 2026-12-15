@@ -1,0 +1,5 @@
+- insert:
+    # The `weixin` platform of the official IM connector. The connector runs one adapter instance per enabled bot
+    # created on the Bots page; this row registers no bot and starts no connection by itself.
+    - id: im-connector-weixin
+      name: '@dsh-channel/dsh-weixin'

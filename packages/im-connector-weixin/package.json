@@ -1,0 +1,20 @@
+{
+  "name": "@dsh-channel/im-connector-weixin",
+  "version": "0.1.0",
+  "description": "Weixin platform for the DeepSeek Harness IM connector: QR login, bot secrets and readiness",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "@dsh-channel/im-adapter-weixin": "workspace:*"
+  }
+}

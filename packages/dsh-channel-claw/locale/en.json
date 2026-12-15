@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Claw tools",
+    "description": "Tools that work alongside bots: currently idle context compaction (runs /compact after a quiet window so the next message starts from a shorter cacheable prefix), with room for more bot tooling and settings.",
+    "detail": "docs/DETAIL.md"
+  }
+}

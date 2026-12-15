@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "微信通道",
+    "description": "在 Bots 页扫码添加微信机器人：每个机器人的聊天由一个 Agent 会话回答，支持文本、图片与文件。",
+    "detail": "docs/DETAIL.md"
+  }
+}

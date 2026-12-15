@@ -1,0 +1,8 @@
+- insert:
+    # Idle compaction of every hosted IM session (Feishu, Weixin, any connector bot). Configuration lives on the row's
+    # own page in Plugins; the defaults here apply until the page overrides them.
+    - id: dsh-channel-claw
+      name: '@dsh-channel/dsh-channel-claw'
+      config:
+        idleMs: 1800000
+        minTokens: 8000

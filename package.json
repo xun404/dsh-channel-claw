@@ -1,0 +1,14 @@
+{
+  "name": "dsh-channel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Feishu and Weixin IM channels for DeepSeek Harness (built on the official DSH IM subsystem)",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/cordis-plugin-im-core": "5.0.1"
+  }
+}

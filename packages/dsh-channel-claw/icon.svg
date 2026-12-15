@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Claw tools">
+  <defs>
+    <linearGradient id="c" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f5a524"/>
+      <stop offset="1" stop-color="#d9711a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#1c140c"/>
+  <path d="M18 14c4 2 7 5 9 9 3-1 7-1 10 0 2-4 5-7 9-9 1 6 0 11-3 15 3 4 5 9 5 14 0 10-8 17-18 17s-18-7-18-17c0-5 2-10 5-14-3-4-4-9-3-15z" fill="url(#c)"/>
+  <path d="M23 40c2 4 6 6 9 6s7-2 9-6" fill="none" stroke="#1c140c" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="26" cy="31" r="2.4" fill="#1c140c"/>
+  <circle cx="38" cy="31" r="2.4" fill="#1c140c"/>
+  <path d="M32 8v8M28 12l4 4 4-4" fill="none" stroke="#f5a524" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
