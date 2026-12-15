@@ -417,3 +417,32 @@ ctx.effect(() => ctx.imConnector.registerPlatform({
 5. 重启 DSH 进程后确认机器人恢复、待投递消息不重复。
 6. 交付包审计：`grep -ri openclaw packages/ && echo FAIL`；`pnpm list --depth 0` 无 openclaw。
 7. 记录未验证项（如需真实飞书/微信账号的项）并如实报告。
+
+---
+
+## 12. 实施记录与最终状态（增量）
+
+本节记录计划落地后的实际交付与验证证据，早期章节保留为当时的方案推演。
+
+### 12.1 已交付
+
+- **微信通道**（独立 Bundle `@dsh-channel/dsh-weixin`）：iLink 适配器（长轮询、发送、AES-128-ECB CDN、入站解码、`text` 模式、`weixin_channel` 游标/context_token 持久化）、`weixin` 平台注册（扫码 provision、就绪检查）、自动应答 renderer（`weixin-answer`，漏调发送工具时按轮兜底）。
+- **Claw tools**（独立 Bundle `@dsh-channel/dsh-channel-claw`）：与机器人协作的工具集。当前包含空闲自动压缩：跟踪所有 IM 托管会话，静默窗口（默认 30 分钟）后在该 Agent 作用域执行 `/compact`，`busy` 顺延，低于最小上下文压力（默认 8000 tokens）跳过；`idleMs`/`minTokens` 为 volatile 配置。后续机器人相关工具与配置在此扩展。
+- **独立配置页**（取代 6.2 的“每通道配置页”设想，按“插件自己的配置页”落地）：`plugins.row.config`，key `@dsh-channel/dsh-channel-claw#dsh-channel-claw`，读取 Host 表单快照（`state`/`mutate`），支持保存/覆盖标记/恢复默认；`settings.configure({auto:false})` 关闭自动生成页。实测保存写入 profile 的 `cordis.patch.yml` 并即时生效，重置清除覆盖。
+- **仓库工程化**：GitHub 仓库 `xun404/dsh-channel-claw`（main）；加固 `.gitignore`；`scripts/check-secrets.mjs`（pre-commit + CI，路径与高置信特征扫描）；`scripts/audit-no-openclaw.mjs`（CI 禁止 OpenClaw import/依赖）；`.github/workflows/ci.yml`；`AGENTS.md`、精简版 `README.md` + `docs/WEIXIN.md`；内置官方 DSH 开发 skill（`.dsh/skills/dsh-doc`、`dsh-upgrade-plugin`，`scripts/sync-dsh-skills.mjs` 可刷新）；全部源码模块补充“为什么这样设计”的注释。
+
+### 12.2 验证证据
+
+| 项 | 结果 |
+|---|---|
+| 离线测试 `pnpm test` | 24/24 通过（协议/CDN/解码/text/扫码/就绪/适配器挂载/answer/claw） |
+| 密钥扫描 / 无 OpenClaw 审计 | 干净（pre-commit 与 CI 同脚本） |
+| 真实微信收发 | 用户消息入库、Agent 经 `im_reply` 回复成功；会话 `output` 为 `weixin-answer` |
+| 空闲压缩真实路径 | 对真实微信托管会话执行 `/compact`：`Compacted 28 history items (~2538 tokens)`；会话日志含 `command/run`、`compaction/start|summary|end`、`command/done` |
+| 配置页实测（无头 Chromium） | Plugins → Claw tools → configure：改 `2` 分钟/`9000` tokens 保存 → 页面显示已保存与覆盖徽标，`settings.describe` 的 `value/user` 与 profile patch 均更新；恢复默认后 `user` 清空、patch 覆盖移除 |
+
+### 12.3 未验证 / 边界
+
+- 自动应答兜底的“模型漏调 `im_reply`”场景与 30 分钟空闲计时器依赖真实用户消息触发，尚未做时限内的端到端观测；命令路径与定时逻辑已分别实机/单测验证，配置页可把窗口改短后验证。
+- 飞书通道复用官方 `dsh-im-bundle`，未在本仓库内实现，也未做端到端验证。
+- group 聊天的出站引用与多 bot 并发仅按协议/官方 connector 行为推演与单测覆盖。

@@ -9,6 +9,8 @@
  * again after its first request instead of replaying an expired prefix.
  *
  * The plugin is independent of any channel: it is composed beside the IM host and works for every connector platform.
+ * Claw tools is a toolbox, not a single feature: future bot-facing tools/settings belong here as additional
+ * capabilities and configuration-page sections (see `client.js`), sharing the same package, row and page.
  *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
