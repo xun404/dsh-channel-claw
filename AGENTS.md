@@ -123,19 +123,25 @@ and must not touch a live profile, credentials or the network.
   covers every hosted session. Switching a role back from follow-native after native activity resets the old role
   session once with `claw-roles:resume` (in-process marker only). Keep preset declarations, role defaults and docs in
   sync; never let a user-role routing failure escalate to the native preset.
-- **Session titles** (`dsh-channel-claw/titles.js`): DSH auto-titles only `user/message` events with `source.kind ===
-  'user'`; IM relay deliveries use `{kind:'im', form:'relay'}` and would stay `未命名`. Claw tools fills untitled
-  connector dispatcher sessions via the public `sessionTitle.rename()` API (`user` source, pins the title): live agents
-  on `agent/created` and at mount; cold sessions through the optional `sessionController` — `list` tells which already
-  have a title so titled conversations are not reopened, and only untitled ones are resolved for the log-only title
-  append (no turn/model request). Never overwrite an existing title (user rename, automatic provider or another
-  plugin); ignore Web sessions, subagents, tasks and one-shots. Title shape: `<bot label>` / `<bot label> · 管理员` /
-  `<bot label> · 普通用户`; prefix `<platform> · ` (`飞书`/`微信`/`QQ`) only when the label does not already name the
-  platform. Backfill also titles orphaned untitled non-blank `im-*` session logs whose `im_sessions` record was reset:
-  read the first `<im-chat key="…" source="…">` envelope, map `source` to the current connector bot, and title as that
-  bot's native conversation (role info only lived in the current record); skip blank logs, logs without an envelope
-  and deleted bots. Failures are logged and never fail agent creation/routing; backfill only runs once
-  `sessionTitle` + `sessionController` are available (lazy on next open otherwise).
+- **Session titles** (`dsh-channel-claw/titles.js`): DSH auto-titles only `user/message` events with
+  `source.kind === 'user'`; IM relay deliveries use `{kind:'im', form:'relay'}` and would stay `未命名`. Claw tools
+  writes connector dispatcher titles as `fallback`-sourced `session/title` events via `session.append` (not the user
+  rename path), so it can refresh the latest sender uid while a manual `user` rename or automatic `provider` title is
+  never overwritten. Format: native `<bot> · <uid>`; role sessions `管理员 · <uid> · <bot>` / `普通用户 · <uid> · <bot>`
+  (role+uid lead so they survive the ~190px sidebar truncation; hover shows the full title; `<platform> · ` is
+  prefixed to the bot base only when the label does not name its platform; 80-byte budget truncates the bot base
+  first, never role/uid; no uid yet → `管理员 · <bot>`). Sender uid comes from the live `im/message` event
+  (`sender.id`, recorded per chat by `observeMessage` wrapped around the frontmost command listener; `observeSessionMessage`
+  on `session/event` `user/message` refreshes the title, so a shared role session shows its latest speaker) and from
+  the first/last `<im-message from="…">` envelope as fallback for cold/orphan logs (`from` is used only when it looks
+  like a uid; CJK/display-name values are ignored). Live agents are titled on `agent/created` and at mount; cold
+  sessions through the optional `sessionController` — `list` tells which already have a title so titled conversations
+  are not reopened, and only untitled ones are resolved for the title append (no turn/model request). Backfill also
+  titles orphaned untitled non-blank `im-*` session logs whose `im_sessions` record was reset: read the first
+  `<im-chat key="…" source="…">` envelope, map `source` to the current connector bot, title as that bot's native
+  conversation (role info only lived in the current record); skip blank logs, logs without an envelope and deleted
+  bots. Failures are logged and never fail agent creation/routing; backfill only runs once `sessionTitle` +
+  `sessionController` are available (lazy on next open otherwise).
 - **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
   reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
   (verified on a real hosted session). Keep this path if you add other idle maintenance.

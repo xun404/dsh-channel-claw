@@ -196,39 +196,55 @@ session:
 DSH's sidebar shows each Session's title projection, and the session-title service auto-titles only `user/message`
 events whose source is `{ kind: 'user' }` (Web/Desktop prompts). IM host deliveries are recorded with
 `{ kind: 'im', form: 'relay' }`, so Feishu/Weixin dispatcher sessions — and Claw role sessions — have `title: null`
-and render as **未命名** in the sidebar. Claw tools fills those titles (`./titles.js`) from the bot record and the role
-encoded in the session key:
+and render as **未命名** in the sidebar. Claw tools fills those titles (`./titles.js`) from the bot record, the role
+encoded in the session key and the latest sender uid:
 
 | Session | Title |
 |---|---|
-| Native dispatcher of a bot whose label is `羊副市长-feishu` (lark) | `羊副市长-feishu` |
-| Native dispatcher of `羊副市长-Wechat` (weixin) | `羊副市长-Wechat` |
-| Admin role session of `羊副市长-Wechat` | `羊副市长-Wechat · 管理员` |
-| Normal-user role session of `羊副市长-Wechat` | `羊副市长-Wechat · 普通用户` |
-| Bot label without the platform name (e.g. `客服机器人`, platform `weixin`) | `微信 · 客服机器人` / `微信 · 客服机器人 · 管理员` |
+| Native dispatcher of `羊副市长-feishu` (lark), sender `ou_fake_user` | `羊副市长-feishu · ou_fake_user` |
+| Native dispatcher of `羊副市长-Wechat` (weixin), sender `o9cq_fake_user@im.wechat` | `羊副市长-Wechat · o9cq_fake_user@im.wechat` |
+| Admin role session of `羊副市长-Wechat` | `管理员 · o9cq_fake_user@im.wechat · 羊副市长-Wechat` |
+| Normal-user role session of `羊副市长-Wechat` | `普通用户 · o9cq_fake_user@im.wechat · 羊副市长-Wechat` |
+| Bot label without platform, e.g. `客服机器人` (weixin), admin | `管理员 · o9cq_fake_user@im.wechat · 微信 · 客服机器人` |
 
-- **Only untitled managed sessions are touched.** Titles are written through the public `sessionTitle.rename()` API
-  (appending a log-only `session/title` event with the `user` source, which pins it). Any existing title — a user
-  rename, automatic title generation or another plugin — is never overwritten; operators can still rename the session
-  manually later. Web sessions, subagents, tasks and one-shots are ignored (`im:dispatcher:<source>` records only).
-- **Live agents** are titled when `agent/created` fires (native or role) and when the plugin mounts. The title is
-  computed from the connector bot (`label`, `platform`) and the role key (`native` / `:admin` / `:user`); a deleted bot
-  or missing metadata leaves the session untouched.
-- **Cold sessions and older logs.** At mount, once `sessionTitle` and `sessionController` are available, a background
-  backfill titles live agents directly, then reads the session list to find untitled dispatcher sessions. Only those
-  are resolved through `sessionController.resolveAgent` (no turn, no model request) to append the title, so
-  already-titled conversations are never reopened. Untitled non-blank `im-*` logs that no longer map to current
-  `im_sessions` records (older native conversations whose record was reset or superseded) are also inspected: the
-  first `<im-chat … source="im-connector:<botId>">` envelope in the log identifies the bot, and the log is titled as
-  that bot's native conversation. Blank logs, logs without an IM envelope and logs for deleted bots are left alone.
-  Without `sessionController`/`sessionTitle` (non-web compositions) a cold session receives its title on its next
-  open.
-- **Limits.** Titles are derived once, when a session has none: renaming a bot on the Bots page or changing a role's
-  preset does not rewrite an existing title (rename it manually if needed). Orphaned IM logs always map to the native
-  conversation (role information lived only in the current `im_sessions` record; a role session that lost its record
-  was already titled while live). Backfill opens only untitled non-blank `im-*` sessions; a large backlog of old IM
-  logs can therefore resume those agents once (no model requests) on the first mount. Title updates on real sessions
-  do not send messages, clear context or alter chat bindings.
+- **Layout chosen for the narrow sidebar.** Role sessions lead with the role and uid (`管理员 · <uid> · <bot>`) and
+  native sessions with the bot and uid (`<bot> · <uid>`). The sidebar row truncates at ~190px, so putting the uid last
+  after a long bot+role prefix hides it entirely; leading with role/uid keeps the uid visible in the list. The full
+  title — including the bot label at the end for role sessions — is shown in the row's hover card. Titles fit DSH's
+  default 80-byte title budget by truncating the bot-label part first; the role and uid are never cut by Claw
+  (a pathologically long uid is fitted and the bot label dropped). Without a known uid, role sessions read
+  `管理员 · <bot>` / `普通用户 · <bot>`.
+- **Ownership: fallback source, manual titles protected.** Claw appends a log-only `session/title` event with
+  `source: { kind: 'fallback' }` through `session.append` (never the user-rename path), so it can refresh the title
+  when the sender uid changes in a shared admin/user session. A `user` title (manual rename through DSH) or a
+  `provider` title (automatic title provider) is never overwritten. When a session has no title, the first write
+  happens on `agent/created`/mount/backfill; later writes only replace Claw's own fallback title and only when a uid
+  is known, so a uid is never stripped. Operators can rename manually at any time; that title then stays fixed.
+- **Latest sender uid.** The frontmost Claw `im/message` listener records `sender.id` per chat (`observeMessage`) before
+  any routing; `session/event` `user/message` watches then call `observeSessionMessage`, which parses the `<im-chat>`
+  key and refreshes the fallback title with the live sender uid. A shared role session therefore shows the uid of its
+  latest speaker. On `agent/created` and mount the uid is resolved from the captured sender map (keyed by the envelope
+  chat key) or the log's `<im-message from="…">` attribute; cold sessions and orphaned logs read the first/last 64
+  events for their envelope. `from` is treated as a uid only when it looks like one (no whitespace, identifier
+  alphabet, length >= 5); CJK/display-name values are ignored rather than mistaken for a uid. A live sender id always
+  wins over the log attribute.
+- **Live agents and older logs.** Live dispatcher agents are titled on `agent/created` (native or role) and at mount.
+  At mount, once `sessionTitle` and `sessionController` are available, a background backfill titles live agents, then
+  reads the session list to find untitled dispatcher sessions; only those are resolved through
+  `sessionController.resolveAgent` (no turn, no model request) to append the title, so already-titled conversations
+  are never reopened. Untitled non-blank `im-*` logs that no longer map to current `im_sessions` records (older
+  conversations whose record was reset or superseded) are also inspected: the first `<im-chat … source="im-connector:<botId>">`
+  envelope identifies the bot, the latest `<im-message from>` supplies the uid, and the log is titled as that bot's
+  native conversation. Blank logs, logs without an IM envelope and logs for deleted bots are left alone. Without
+  `sessionController`/`sessionTitle` (non-web compositions) a cold session receives its title on its next open.
+- **Limits.** Titles are derived when first written and refreshed only for the uid: renaming a bot on the Bots page or
+  changing a role's preset does not rewrite an existing title (rename it manually if needed). Orphaned IM logs always
+  map to the native conversation (role information lived only in the current `im_sessions` record; a role session
+  that lost its record was already titled while live). Backfill opens only untitled non-blank `im-*` sessions; a large
+  backlog of old IM logs can therefore resume those agents once (no model requests) on the first mount. Titles are
+  capped at 80 bytes (DSH's default budget); a bot label is truncated first. Title updates on real sessions do not
+  send messages, clear context or alter chat bindings; a title without a uid stays without one until a live sender or
+  a uid-bearing envelope is available.
 
 ## Page layout
 
@@ -365,9 +381,11 @@ overrides are serialized. Resetting clears the override and restores the default
 - The admin sender list is also the `claw-admin` preset list: operators added only for `/new`/`/effort` permissions
   also receive shell/files/subagents tools in the shared admin session. Use a separate operator list if the two sets
   should differ (not implemented). Preset display names (`Claw 管理员` / `Claw 普通用户`) are Chinese in both locales.
-- Session titles are a best-effort convenience: they are set once when a managed session has no title, never
-  overwritten, and depend on the optional `sessionTitle` service plus connector metadata. Cold-session backfill needs
-  `sessionController` and only runs when it can read the session list; without those services a session gets its title
-  when next opened. Titles are pinned as `user` source, so DSH's automatic title providers will not replace them;
-  clearing/renaming a title manually is the operator's choice. Sending a message to a session always re-titles it on
-  `agent/created` only if it is still untitled.
+- Session titles are a best-effort convenience: Claw writes them with the `fallback` source so it can refresh the
+  uid when a shared role session gets a new speaker; a manual `user` rename or a `provider` title is never replaced,
+  and operator renames therefore stop uid refreshes for that session. Cold-session backfill needs `sessionController`
+  and only runs when it can read the session list; without those services a session gets its title when next opened.
+  Uids come from the live `im/message` sender id; old logs only have the `<im-message from>` attribute and look like
+  uids only for adapters that put the id there (CJK/name-like values are skipped), so an old log may retain a title
+  without a uid. Titles fit DSH's default 80-byte budget by truncating the bot label first; a much longer configured
+  `maxTitleBytes` is handled by the session-title service.
