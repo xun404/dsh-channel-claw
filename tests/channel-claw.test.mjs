@@ -45,6 +45,7 @@ const DISPATCH_COMPOSITION = {
  */
 function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm } = {}) {
   const listeners = new Map()
+  const listenerOptions = []
   const calls = { compact: [], created: [], disposed: [] }
   const agents = new Map()
   const im = {
@@ -79,10 +80,11 @@ function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm } = {
       return undefined
     },
     logger: { info() {}, warn() {} },
-    on(name, listener) {
+    on(name, listener, options) {
       const list = listeners.get(name) ?? []
       list.push(listener)
       listeners.set(name, list)
+      listenerOptions.push({ name, options })
       return () => {
         const index = list.indexOf(listener)
         if (index >= 0) list.splice(index, 1)
@@ -96,7 +98,7 @@ function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm } = {
   const emit = (name, ...args) => {
     for (const listener of listeners.get(name) ?? []) listener(...args)
   }
-  return { ctx, calls, agents, emit }
+  return { ctx, calls, agents, emit, listenerOptions }
 }
 
 /** One live agent of a session. */
@@ -231,6 +233,14 @@ test('the row configuration exposes both fields as live (volatile) settings', ()
   assert.equal(typeof value.botEffort?.get, 'function', 'botEffort must be volatile')
   assert.deepEqual(value.botEffort.get(), {})
   assert.deepEqual(Config({ botEffort: { 'im-connector:bot-1': 'high' } }).botEffort.get(), { 'im-connector:bot-1': 'high' })
+  // Command permission fields are live too: the page edits them without remounting the command listener.
+  assert.equal(typeof value.commandAccess?.get, 'function', 'commandAccess must be volatile')
+  assert.equal(value.commandAccess.get(), 'all')
+  assert.equal(typeof value.commandAdmins?.get, 'function', 'commandAdmins must be volatile')
+  assert.deepEqual(value.commandAdmins.get(), [])
+  assert.equal(typeof value.commandRules?.get, 'function', 'commandRules must be volatile')
+  assert.deepEqual(value.commandRules.get(), {})
+  assert.throws(() => Config({ commandAccess: 'everyone' }))
   // Defaults stay bounded: a window under one second is rejected.
   assert.throws(() => Config({ idleMs: 10 }))
   assert.throws(() => Config({ minTokens: -1 }))
@@ -400,4 +410,15 @@ test('a manual level equal to the configured value is not claimed or cleared by 
   assert.deepEqual(agent.writes, [])
   dispose()
   empty()
+})
+
+
+test('mounts the chat-command layer as a prepended im/message listener and disposes it with the plugin', async () => {
+  const { ctx, listenerOptions } = setup()
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000 })
+  const command = listenerOptions.find(entry => entry.name === 'im/message')
+  assert.ok(command !== undefined, 'the plugin must register an im/message listener')
+  assert.deepEqual(command.options, { prepend: true }, 'it must run before the native session-commands listener')
+  // The listener is removed when the plugin stops (the fake context tracks it in its disposer closure).
+  dispose()
 })

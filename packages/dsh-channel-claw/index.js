@@ -25,6 +25,15 @@
  *   provider/model differs from the dispatcher composition) is respected and skipped; clearing an effort reverts only
  *   a selection this plugin recorded in the current process.
  *
+ * Claw tools also **completes the IM chat commands and gates privileged ones** (`./commands.js`): a prepended
+ * `im/message` listener runs before the native `im-session-commands` plugin, answers `/whoami` and `/effort`
+ * (view/set the per-bot thinking level, persisted through the profile configuration editor), re-renders `/help` with
+ * the full command list and permission marks, and enforces the configurable command policy (`commandAccess`,
+ * `commandAdmins`, `commandRules`) for `/stop`, `/clear`, `/new`, passthrough commands such as `/compact`, and
+ * `/effort <level>`. Read-only commands stay open to everyone; the bot's recorded owner always counts as an admin.
+ * Allowed native commands are forwarded with `next()`, so the native plugin keeps owning execution and receipts;
+ * disabling Claw tools restores native-only behaviour.
+ *
  * Rules:
  * - Only **hosted IM sessions** are considered (`ctx.im.sessions.of(sessionId)` names one); ordinary Web sessions are
  *   never touched.
@@ -40,6 +49,7 @@
  */
 
 import z from '@deepseek-ai/schemastery'
+import { createClawCommands } from './commands.js'
 
 /** Default idle window: 30 minutes without any message. */
 export const DEFAULT_IDLE_MS = 30 * 60 * 1000
@@ -78,12 +88,41 @@ export const Config = z.object({
    */
   botEffort: z.dict(z.string()).volatile().default({})
     .description('按机器人（IM source id）设置的模型思考强度；未列出的机器人跟随模型默认'),
+  /**
+   * Default permission mode for privileged chat commands (`/stop`, `/clear`, `/new`, `/compact`, `/effort <level>`).
+   *
+   * `all` preserves the native default so installing Claw tools changes nothing until configured; `admins` restricts
+   * those commands to `commandAdmins` plus the bot's recorded owner. Read-only commands (`/help`, `/status`,
+   * `/whoami`, bare `/effort`) are always allowed, matching the native plugin's rule for `/status` and `/help`.
+   */
+  commandAccess: z.union(['all', 'admins']).default('all').volatile()
+    .description('特权命令权限：all 所有人 / admins 仅管理员与机器人所有者'),
+  /**
+   * Admin sender entries: bare platform user id, `platform:userId`, or `botId|userId`. The bot's recorded owner is
+   * always treated as an admin, so the person who created the bot is never locked out.
+   */
+  commandAdmins: z.array(z.string()).default([]).volatile()
+    .description('管理员发送者 ID 列表（支持 用户ID / 平台:用户ID / botId|用户ID）'),
+  /**
+   * Optional per-command overrides of `commandAccess`: `{ stop: 'admins', compact: 'all', effort: 'admins' }`.
+   * Keys not listed follow `commandAccess`; unknown keys are ignored by the command layer.
+   */
+  commandRules: z.dict(z.string()).volatile().default({})
+    .description('按命令覆盖权限：{ 命令名: all | admins }，未列出的跟随全局模式'),
 }).description('Claw tools 设置')
 
 /** Read one configuration field that may be a live reference. */
 function readNumber(field, fallback) {
   const value = field !== null && typeof field === 'object' && typeof field.get === 'function' ? field.get() : field
   return Number.isFinite(value) && value >= 0 ? value : fallback
+}
+
+/** Current privileged-command mode for the startup log (`all` unless configured to `admins`). */
+function readCommandAccess(config) {
+  const value = config.commandAccess !== null && typeof config.commandAccess === 'object' && typeof config.commandAccess.get === 'function'
+    ? config.commandAccess.get()
+    : config.commandAccess
+  return value === 'admins' ? 'admins' : 'all'
 }
 
 /**
@@ -360,7 +399,18 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  // Chat commands and permission layer: a prepended `im/message` listener (the native command plugin registers one
+  // at startup; a later prepend lands before it, so the gate sees privileged commands before they execute). Disposing
+  // this plugin removes the listener and leaves only the native commands.
+  const clawCommands = createClawCommands(ctx, config)
+  const commandListener = ctx.on(
+    'im/message',
+    (event, next) => clawCommands.handle(event, next),
+    { prepend: true },
+  )
+
   const disposers = [
+    commandListener,
     // Any durable activity of a hosted session restarts its idle window: a user message, a turn, or a step.
     ctx.on('session/event', (session, event) => {
       if (event.type === 'user/message' || event.type === 'turn/start' || event.type === 'turn/end') {
@@ -424,6 +474,7 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.logger.info(`dsh-channel-claw: watching hosted IM sessions (idle ${idleMsOf()} ms, min ${minTokensOf()} tokens)`)
+  ctx.logger.info(`dsh-channel-claw: chat commands active (privileged: ${readCommandAccess(config)})`)
 
   /** Release the timers and listeners of this mount. */
   const stop = () => {
