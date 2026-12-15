@@ -1,4 +1,4 @@
-/** Sidebar titles for IM dispatcher conversations: bot/role/latest-uid format, fallback updates and backfill. */
+/** Sidebar titles for IM dispatcher conversations: bot/role/latest-uid format, generated-title updates and backfill. */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -83,7 +83,7 @@ function setup({
     if (append) {
       session.append = (type, data) => {
         if (type === 'session/title') {
-          state.appends.push({ sessionId: id, title: data.title, source: data.source })
+          state.appends.push({ sessionId: id, title: data.title, source: data.source, messageSeqs: data.messageSeqs })
           state.titles.set(id, { ...data, eventSeq: ++state.seq, updatedAt: 1 })
         }
         session.seq += 1
@@ -192,7 +192,7 @@ test('titleForSession derives bot, role and uid titles and fits the 80-byte budg
   assert.equal(titleForSession(recordOf(SOURCE_A), undefined), undefined)
 })
 
-test('titleAgent writes a fallback title with the sender uid, refreshes it for a new speaker, and never overwrites manual titles', async () => {
+test('titleAgent writes a user-source title with the sender uid, refreshes it for a new speaker, and never overwrites manual titles', async () => {
   const native = recordOf(SOURCE_A)
   const { ctx, state } = setup({ records: [native], agents: [{ id: native.sessionId, events: imEvents() }] })
   const titles = createClawTitles(ctx)
@@ -200,13 +200,15 @@ test('titleAgent writes a fallback title with the sender uid, refreshes it for a
 
   assert.equal(await titles.titleAgent(agent), 'renamed')
   assert.equal(state.titles.get(native.sessionId)?.title, `羊副市长-Wechat · ${UID_A}`)
-  assert.equal(state.titles.get(native.sessionId)?.source.kind, 'fallback')
-  assert.deepEqual(state.appends, [{ sessionId: native.sessionId, title: `羊副市长-Wechat · ${UID_A}`, source: { kind: 'fallback' } }])
+  assert.equal(state.titles.get(native.sessionId)?.source.kind, 'user')
+  // Persisted session/title validation requires user titles to carry empty messageSeqs and non-user titles to cite
+  // human user messages; IM sessions have none, so generated titles must be user-source.
+  assert.deepEqual(state.appends, [{ sessionId: native.sessionId, title: `羊副市长-Wechat · ${UID_A}`, source: { kind: 'user' }, messageSeqs: [] }])
   assert.equal(await titles.titleAgent(agent), 'titled')
   assert.equal(state.appends.length, 1)
 
   // Another participant in the same (shared) session: observeMessage records the live sender id, which overrides a
-  // display-name-looking envelope `from`, and the fallback title refreshes to the new uid.
+  // display-name-looking envelope `from`, and the generated title refreshes to the new uid.
   const admin = recordOf(SOURCE_A, 'admin')
   state.records.set(admin.key, admin)
   const adminAgent = state.addAgent(admin.sessionId, imEvents({ from: '张三' }))
@@ -234,18 +236,18 @@ test('titleAgent writes a fallback title with the sender uid, refreshes it for a
   assert.equal(await titles.titleAgent(automaticAgent), 'titled')
   assert.equal(state.titles.get(automatic.sessionId)?.title, '自动标题')
 
-  // A fallback title without uid (e.g. written before a sender was known) gains the uid; a fallback title with uid is
+  // A generated title without uid (e.g. written before a sender was known) gains the uid; a generated title with uid is
   // kept when no uid can be determined (never stripped).
   const noUid = recordOf(SOURCE_B, 'user')
   state.records.set(noUid.key, noUid)
-  state.titles.set(noUid.sessionId, { title: '普通用户 · 羊副市长-feishu', source: { kind: 'fallback' } })
+  state.titles.set(noUid.sessionId, { title: '普通用户 · 羊副市长-feishu', source: { kind: 'user' } })
   const noUidAgent = state.addAgent(noUid.sessionId, imEvents({ source: SOURCE_B, chatKey: CHAT_B, from: UID_B }))
   assert.equal(await titles.titleAgent(noUidAgent), 'renamed')
   assert.equal(state.titles.get(noUid.sessionId)?.title, `普通用户 · ${UID_B} · 羊副市长-feishu`)
 
   const keepUid = recordOf(SOURCE_B, 'user', 'im-keep-uid')
   state.records.set(keepUid.key, keepUid)
-  state.titles.set(keepUid.sessionId, { title: `普通用户 · ${UID_B} · 羊副市长-feishu`, source: { kind: 'fallback' } })
+  state.titles.set(keepUid.sessionId, { title: `普通用户 · ${UID_B} · 羊副市长-feishu`, source: { kind: 'user' } })
   const plainAgent = state.addAgent(keepUid.sessionId)
   assert.equal(await titles.titleAgent(plainAgent), 'titled')
   assert.equal(state.titles.get(keepUid.sessionId)?.title, `普通用户 · ${UID_B} · 羊副市长-feishu`)
@@ -274,7 +276,38 @@ test('titleLiveAgents titles untitled live dispatcher agents with their envelope
   assert.equal(state.titles.get(admin.sessionId)?.title, '已有标题')
 })
 
-test('observeSessionMessage refreshes the fallback title uid from the live sender map and ignores manual titles/other sessions', async () => {
+test('generated-title recognition refreshes platform-prefixed and truncated titles but keeps uid-like manual titles', async () => {
+  const SOURCE_C = 'im-connector:bot-c'
+  const SOURCE_D = 'im-connector:bot-d'
+  const longBot = { id: 'bot-d', label: '这是一个非常非常非常非常非常非常长的机器人名称-with-long-suffix', platform: 'weixin' }
+  const generic = { id: 'bot-c', label: '客服机器人', platform: 'weixin' }
+  const genericRecord = recordOf(SOURCE_C, 'admin')
+  const longRecord = recordOf(SOURCE_D)
+  const manualRecord = recordOf(SOURCE_A)
+  const { ctx, state, addAgent } = setup({
+    bots: { ...BOTS, 'bot-c': generic, 'bot-d': longBot },
+    records: [genericRecord, longRecord, manualRecord],
+    titles: [
+      [genericRecord.sessionId, { title: `管理员 · ${UID_A} · 微信 · 客服机器人`, source: { kind: 'user' } }],
+      [longRecord.sessionId, { title: titleForSession(longRecord, longBot, UID_A), source: { kind: 'user' } }],
+      // A manual title whose suffix looks like a name but not like a platform sender id must stay fixed.
+      [manualRecord.sessionId, { title: '羊副市长-Wechat · Alice', source: { kind: 'user' } }],
+    ],
+  })
+  addAgent(genericRecord.sessionId, imEvents({ source: SOURCE_C, chatKey: 'weixin:app|generic', from: UID_C }))
+  addAgent(longRecord.sessionId, imEvents({ source: SOURCE_D, chatKey: 'weixin:app|long', from: UID_C }))
+  addAgent(manualRecord.sessionId, imEvents({ source: SOURCE_A, chatKey: CHAT_A, from: UID_C }))
+  const titles = createClawTitles(ctx)
+  assert.equal(await titles.titleAgent(state.agents.get(genericRecord.sessionId)), 'renamed')
+  assert.equal(await titles.titleAgent(state.agents.get(longRecord.sessionId)), 'renamed')
+  assert.equal(await titles.titleAgent(state.agents.get(manualRecord.sessionId)), 'titled')
+  assert.equal(state.titles.get(genericRecord.sessionId)?.title, `管理员 · ${UID_C} · 微信 · 客服机器人`)
+  assert.equal(state.titles.get(longRecord.sessionId)?.title, titleForSession(longRecord, longBot, UID_C))
+  assert.equal(state.titles.get(manualRecord.sessionId)?.title, '羊副市长-Wechat · Alice')
+  assert.equal(state.appends.length, 2)
+})
+
+test('observeSessionMessage refreshes the generated title uid from the live sender map and ignores manual titles/other sessions', async () => {
   const admin = recordOf(SOURCE_A, 'admin')
   const { ctx, state } = setup({ records: [admin], agents: [{ id: admin.sessionId, events: imEvents() }] })
   const titles = createClawTitles(ctx)
@@ -376,7 +409,7 @@ test('backfill titles orphaned IM logs from their <im-chat>/<im-message> envelop
   const stats = await titles.backfill(controller)
   assert.deepEqual(stats, { renamed: 1, titled: 1, skipped: 3, resolved: 3, errors: 0 })
   assert.equal(state.titles.get(orphanLark)?.title, `羊副市长-feishu · ${UID_B}`)
-  assert.deepEqual(state.appends, [{ sessionId: orphanLark, title: `羊副市长-feishu · ${UID_B}`, source: { kind: 'fallback' } }])
+  assert.deepEqual(state.appends, [{ sessionId: orphanLark, title: `羊副市长-feishu · ${UID_B}`, source: { kind: 'user' }, messageSeqs: [] }])
   // Blank logs are never opened; deleted bots and non-IM logs are inspected and left alone.
   assert.ok(!state.resolved.includes(blankDiag))
   assert.ok(!state.resolved.includes('session-web-1'))

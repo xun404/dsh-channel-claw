@@ -4,8 +4,10 @@
  * DSH auto-titles only `user/message` events with `source.kind === 'user'`; IM relay deliveries use
  * `{kind:'im', form:'relay'}`, so dispatcher sessions (native and role) would stay `未命名`. Claw derives a title from
  * the bot record, the role in the session key and the latest sender uid, and appends it as a log-only `session/title`
- * event with `source: {kind:'fallback'}` — fallback so a shared role session can refresh the uid, while manual `user`
- * renames and automatic `provider` titles are never overwritten.
+ * event with `source: {kind:'user'}` and empty `messageSeqs` — the only shape DSH's persisted format accepts for
+ * sessions without human `user` messages (fallback/provider titles must cite human message seqs, which IM sessions do
+ * not have). To refresh the uid of a shared role session, Claw recognises its own generated title shape (bot/role/uid
+ * format for the same record) and replaces it; any other manual or provider title is never touched.
  *
  * Format: native `<bot> · <uid>`; role sessions `管理员 · <uid> · <bot>` / `普通用户 · <uid> · <bot>` (role+uid lead
  * so the narrow sidebar keeps the uid visible; hover shows the full title). A bot label that does not name its
@@ -122,7 +124,7 @@ function looksLikeUid(value) {
  * @returns {string|undefined} title text, or undefined when the record is not a connector dispatcher session or no
  *   bot metadata is available.
  */
-export function titleForSession(record, bot, uid) {
+function sessionTitleParts(record, bot) {
   const info = roleSessionInfo(record)
   if (info === undefined || !info.sourceId.startsWith(CONNECTOR_SOURCE_PREFIX)) return undefined
   if (bot === null || typeof bot !== 'object') return undefined
@@ -134,6 +136,13 @@ export function titleForSession(record, bot, uid) {
   const namedPlatform = (PLATFORM_ALIASES[platform] ?? []).some(alias => label.toLowerCase().includes(alias.toLowerCase()))
   const base = platformLabel !== '' && !namedPlatform ? `${platformLabel} · ${label}` : label
   const roleLabel = info.role === ROLE_ADMIN ? '管理员' : info.role === ROLE_USER ? '普通用户' : ''
+  return { base, roleLabel }
+}
+
+export function titleForSession(record, bot, uid) {
+  const parts = sessionTitleParts(record, bot)
+  if (parts === undefined) return undefined
+  const { base, roleLabel } = parts
   const uidText = typeof uid === 'string' ? uid.trim() : ''
   // The narrow sidebar truncates titles to ~190px, so the uid must not sit at the end of a long title. Role sessions
   // lead with the role and the uid (`管理员 · <uid> · <bot>`); native sessions lead with the bot (`<bot> · <uid>`).
@@ -165,7 +174,55 @@ export function titleForSession(record, bot, uid) {
   }
   const fittedBase = truncateUtf8(base, MAX_TITLE_BYTES).trimEnd()
   return fittedBase === '' ? undefined : fittedBase
+}
 
+/**
+ * Whether a token is shaped like a platform sender id, for recognising Claw's own `<base> · <uid>` titles.
+ *
+ * Stricter than `looksLikeUid` (which accepts any id-like envelope value): a manual title such as
+ * `羊副市长-Wechat · Alice` must not be mistaken for a generated title and overwritten. Covers the known platforms
+ * (Lark open/union ids, Weixin iLink ids, wxid, numeric QQ/Telegram ids) plus long opaque ids with a digit or `_`/`@`.
+ */
+function looksLikeUidToken(token) {
+  if (typeof token !== 'string' || token.length < 5) return false
+  if (/^(ou_|on_)[A-Za-z0-9]+$/.test(token)) return true
+  if (/@im\.(wechat|bot)$/.test(token)) return true
+  if (/^wxid_[A-Za-z0-9_-]+$/.test(token)) return true
+  if (/^\d{5,}$/.test(token)) return true
+  return token.length >= 16 && /[0-9_@]/.test(token) && /^[A-Za-z0-9_@.\-:|]+$/.test(token)
+}
+
+/**
+ * Whether an existing `user` title is one Claw generated for this record.
+ *
+ * The title format is the marker (a title event cannot carry custom metadata through DSH's persisted format): native
+ * `<base>` / `<base> · <uid>`, role `<role> · <base>` / `<role> · <uid> · <base>`, allowing the bot base to be a
+ * truncated prefix because the 80-byte budget may cut it. The uid token must look like a platform sender id, so a
+ * manual title such as `<base> · Alice` is not matched. Any other title — a manual rename, a provider/fallback title
+ * — is never replaced. Titles written before uid support (`<base> · <role>`) are deliberately not matched; operators
+ * can rename those once.
+ */
+function isGeneratedTitle(existing, record, bot) {
+  if (existing === null || typeof existing !== 'object') return false
+  if (existing.source?.kind !== 'user') return false
+  const title = existing.title
+  if (typeof title !== 'string' || title === '') return false
+  const parts = sessionTitleParts(record, bot)
+  if (parts === undefined) return false
+  const { base, roleLabel } = parts
+  if (roleLabel === '') {
+    if (title === base) return true
+    const match = title.match(/^(.*) · (\S+)$/)
+    return match !== null && looksLikeUidToken(match[2]) && base.startsWith(match[1])
+  }
+  if (!title.startsWith(`${roleLabel} · `)) return false
+  const rest = title.slice(roleLabel.length + 3)
+  if (base.startsWith(rest)) return true
+  const split = rest.indexOf(' · ')
+  if (split <= 0) return false
+  const uid = rest.slice(0, split)
+  const basePart = rest.slice(split + 3)
+  return looksLikeUidToken(uid) && basePart !== '' && base.startsWith(basePart)
 }
 
 /**
@@ -331,14 +388,15 @@ export function createClawTitles(ctx) {
   }
 
   /**
-   * Append/refresh one generated title. Generated titles use the `fallback` source so later uid updates remain
-   * possible; a session without `append` (minimal/fake hosts) falls back to `sessionTitle.rename`.
+   * Append/refresh one generated title as a `user` title (empty `messageSeqs` is the only persisted-format-valid shape
+   * for sessions without human user messages). A session without `append` (minimal/fake hosts) falls back to the
+   * public `sessionTitle.rename` path, which writes the same shape.
    */
   const appendTitle = (session, title) => {
     const service = titleService()
     try {
       if (typeof session?.append === 'function') {
-        session.append('session/title', { title, messageSeqs: [], source: { kind: 'fallback' } })
+        session.append('session/title', { title, messageSeqs: [], source: { kind: 'user' } })
         return true
       }
       if (service !== undefined && typeof service.rename === 'function') {
@@ -355,9 +413,10 @@ export function createClawTitles(ctx) {
   /**
    * Fill or refresh one session's title.
    *
-   * Existing `user` (manual rename) and `provider` (automatic provider) titles are never overwritten. A `fallback`
-   * title is Claw's (or the platform's built-in fallback) and is refreshed only when a uid is known, so a refresh can
-   * add/replace the uid but never strip one. With no existing title, the first write happens immediately.
+   * An existing title is only replaced when it is a `user` title whose text matches Claw's generated format for this
+   * record (see `isGeneratedTitle`), and only when a uid is known so a refresh can add/replace the uid but never strip
+   * one. Manual titles, provider/fallback titles and titles from older Claw formats are preserved. With no existing
+   * title the first write happens immediately as a `user` title with empty `messageSeqs`.
    *
    * @param {object} session live Session object.
    * @param {object} record hosted IM session record naming bot/role.
@@ -381,11 +440,10 @@ export function createClawTitles(ctx) {
     }
     const uidText = typeof uid === 'string' ? uid.trim() : ''
     if (existing !== undefined) {
-      const sourceKind = existing.source?.kind
-      if (sourceKind !== 'fallback') return 'titled'
       if (existing.title === desired) return 'titled'
-      // Without a uid we can still fill a title-less session (existing === undefined) but must not turn a uid-bearing
-      // fallback title into a shorter no-uid one; a new uid always refreshes.
+      // Refresh only Claw's own generated title; a manual rename, a provider title or an older Claw title stays fixed.
+      if (!isGeneratedTitle(existing, record, bot)) return 'titled'
+      // Without a uid we cannot tell whether the generated title carries an older uid; keep it rather than stripping.
       if (uidText === '') return 'titled'
     }
     const key = typeof session.id === 'string' ? session.id : undefined

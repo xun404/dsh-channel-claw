@@ -105,9 +105,11 @@ not touch a live profile, credentials or the network.
   hosted session. Switching a role back from follow-native after native activity resets the old role session once via
   the in-process `claw-roles:resume` marker. Keep presets, defaults and docs in sync.
 - **Session titles** (`titles.js`): DSH auto-titles only `source.kind === 'user'` messages; IM relay deliveries use
-  `{kind:'im', form:'relay'}`, so dispatcher sessions stay `未命名`. Claw appends `session/title` events with
-  `source: {kind:'fallback'}` through `session.append` (not the user-rename path), so it can refresh the latest sender
-  uid while never overwriting manual `user` or automatic `provider` titles. Format: native `<bot> · <uid>`; role
+  `{kind:'im', form:'relay'}`, so dispatcher sessions stay `未命名`. Claw appends `session/title` events as `user`
+  titles with empty `messageSeqs` (DSH's persisted format requires `fallback`/`provider` titles to cite human user
+  messages, which IM sessions lack; a `fallback` title with empty seqs corrupts the log on reload). It recognises its
+  own generated title shape (same bot/role, platform-shaped uid token) to refresh the latest sender uid, while manual
+  `user` titles, automatic `provider` titles and older-format titles are never overwritten. Format: native `<bot> · <uid>`; role
   sessions `管理员 · <uid> · <bot>` / `普通用户 · <uid> · <bot>` (role+uid lead to survive the ~190px sidebar
   truncation; hover shows the full title; `<platform> · ` is prefixed to the bot base only when the label does not name
   its platform; 80-byte budget truncates the bot base first, never role/uid; no uid yet → `管理员 · <bot>`). Sender uid

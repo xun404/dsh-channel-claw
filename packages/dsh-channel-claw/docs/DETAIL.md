@@ -38,8 +38,10 @@ tools derives titles from the bot record, the session role and the latest sender
 - Role sessions lead with the role and uid so the narrow sidebar keeps the uid visible; the full title, including the
   bot name, is shown in the row hover card. A bot label that does not name its platform gets a `飞书` / `微信` / `QQ`
   prefix. Titles fit DSH's 80-byte default by truncating the bot label first.
-- Generated titles use the `fallback` source, so the uid follows the latest speaker in a shared role session. A manual
-  rename (`user` source) or an automatic `provider` title is never overwritten.
+- Generated titles are appended as `user` titles with empty `messageSeqs` — DSH's persisted log format requires
+  `fallback`/`provider` titles to cite human user messages, which IM sessions do not have. Claw recognises its own
+  generated shape (matching bot/role/uid format for the same session) to refresh the latest speaker uid in a shared
+  role session; manual titles, provider titles and titles in older Claw formats are never overwritten.
 - The uid comes from the live message sender (`sender.id`), with the `<im-message from>` envelope as fallback for cold
   sessions and old logs. Older IM logs whose `im_sessions` record was reset are matched to their bot through the
   `<im-chat source>` envelope and titled as that bot's native conversation; blank logs and deleted bots are skipped.

@@ -38,7 +38,7 @@ dsh plugin --profile web add /path/to/dsh-channel/packages/dsh-channel-claw
 
 ```sh
 pnpm install
-pnpm test            # 90 个离线用例
+pnpm test            # 91 个离线用例
 pnpm check           # 密钥扫描 + 无 OpenClaw 审计 + 测试
 pnpm hooks:install   # 启用 .githooks/pre-commit
 ```
