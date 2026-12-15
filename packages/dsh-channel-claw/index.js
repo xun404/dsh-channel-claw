@@ -66,7 +66,9 @@
  *   never touched.
  * - Activity is any durable user message, turn or step of that session; work in progress restarts the idle window.
  * - `/compact` refuses an active agent (the command reports busy); the attempt is rescheduled, never forced.
- * - A session below `minTokens` of context pressure is left alone: compacting a tiny history costs a summary request
+ * - A session whose compactable history is below `minTokens` is left alone: `/compact` shadows everything except the
+ *   retained last surface node, so a tiny history can only produce a summary that is not smaller (a DSH compaction
+ *   error), while raw prompt pressure includes the large fixed system/tools overhead and stays high after compaction.
  *   and buys nothing.
  * - Both settings are `volatile`, so the row's configuration page edits them live: `loader/volatile-update` re-arms
  *   every timer with the new window instead of remounting the plugin.
@@ -108,7 +110,7 @@ export const Config = z.object({
   idleMs: z.natural().role('ms').min(1_000).default(DEFAULT_IDLE_MS).volatile()
     .description('无消息多久后压缩（毫秒）'),
   minTokens: z.natural().min(0).default(DEFAULT_MIN_TOKENS).volatile()
-    .description('上下文压力低于该值时不压缩'),
+    .description('可压缩历史低于该值时不压缩'),
   /**
    * Per-bot reasoning effort overrides, keyed by the bot's IM source id (`im-connector:bot-<hex>`).
    *
@@ -392,16 +394,50 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  /**
+   * History tokens an idle `/compact` would actually shadow: the current surface minus a leading system prompt and
+   * the one retained tail node. Manual/idle compaction retains no token budget, so DSH selects every earlier surface
+   * node (region.ts `selectCompactableRange(..., 0)`); using that sum avoids summarising a tiny checkpoint/tail that
+   * can never shrink, while `contextPressure` (latest provider prompt size) includes the large fixed system/tools
+   * overhead and can stay above `minTokens` even when the compactable history is tiny. Returns undefined when the
+   * token meter or its `measure` API is unavailable, so the caller can fall back to the pressure check.
+   */
+  const compactableTokensOf = (agent) => {
+    try {
+      const tokenMeter = ctx.get('tokenMeter')
+      if (!tokenMeter || typeof tokenMeter.measure !== 'function') return undefined
+      const measurement = tokenMeter.measure(agent.session)
+      const nodes = Array.isArray(measurement?.nodes) ? measurement.nodes : []
+      if (nodes.length === 0) return 0
+      let first = 0
+      try {
+        if (agent.session.eventAt?.(nodes[0].seq)?.type === 'system/message') first = 1
+      } catch {
+        // Without event lookup, count from the first node; still a useful lower bound for the size gate.
+      }
+      let tokens = 0
+      for (let index = first; index < nodes.length - 1; index += 1) tokens += Number(nodes[index]?.tokens) || 0
+      return tokens
+    } catch {
+      return undefined
+    }
+  }
+
   /** One idle window passed: compact when the agent is live, idle and worth it. */
   const fire = async (sessionId) => {
     timers.delete(sessionId)
     const agent = ctx.agents.get(sessionId)
     if (agent === undefined) return
     if (!hosted(sessionId)) return
-    const pressure = pressureOf(agent)
+    const compactable = compactableTokensOf(agent)
+    const historyTokens = compactable ?? pressureOf(agent)
     const minTokens = minTokensOf()
-    if (pressure !== undefined && minTokens > 0 && pressure < minTokens) {
-      ctx.logger.info(`dsh-channel-claw: skipped ${sessionId} (${pressure} < ${minTokens} tokens)`)
+    if (historyTokens !== undefined && minTokens > 0 && historyTokens < minTokens) {
+      ctx.logger.info(`dsh-channel-claw: skipped ${sessionId} (compactable ${historyTokens} < ${minTokens} tokens)`)
+      return
+    }
+    if (compactable === 0) {
+      ctx.logger.info(`dsh-channel-claw: skipped ${sessionId} (no compactable history)`)
       return
     }
     const controller = new AbortController()
@@ -522,13 +558,21 @@ export function apply(ctx, config = {}) {
     () => { unmountMessageListeners() },
     nativeOrderListener,
     ...(typeof disposeRoleOutput === 'function' ? [disposeRoleOutput] : []),
-    // Any durable activity of a hosted session restarts its idle window: a user message, a turn, or a step. An IM
+    // Any real activity of a hosted session restarts its idle window: a user message, a turn, or a step. An IM
     // user/message also refreshes the session-title uid (the live sender map is already populated by observeMessage).
+    // Replacement/system messages are not activity: the checkpoint `/compact` synthesizes (source.kind
+    // 'compact-checkpoint') and turn runtime-context snapshots must not re-arm the timer, otherwise a successful idle
+    // compaction would schedule itself again 30 minutes later with no new conversation and re-summarise its own
+    // checkpoint (which fails when the new summary is not smaller than the shadowed checkpoint).
     ctx.on('session/event', (session, event) => {
       if (event.type === 'user/message') {
         try { titles.observeSessionMessage(session, event) } catch {}
       }
-      if (event.type === 'user/message' || event.type === 'turn/start' || event.type === 'turn/end') {
+      const sourceKind = event.type === 'user/message' ? event.data?.source?.kind : undefined
+      const realUserMessage = event.type === 'user/message'
+        && sourceKind !== 'compact-checkpoint'
+        && sourceKind !== 'runtime-context'
+      if (realUserMessage || event.type === 'turn/start' || event.type === 'turn/end') {
         schedule(session.header.id)
       }
     }),

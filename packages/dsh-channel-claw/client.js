@@ -116,8 +116,8 @@ window.__ModuleLoader__.load({
     // Flat dictionaries with `{name}` placeholders: the locale service interpolates values, and the `format` fallback
     // below uses the same syntax so both paths behave identically.
     const zh = {
-      summary: '静默 {minutes} 分钟后压缩 · 低于 {tokens} tokens 不压缩',
-      summaryDefault: '静默 30 分钟后压缩 · 低于 8000 tokens 不压缩',
+      summary: '静默 {minutes} 分钟后压缩 · 可压缩历史低于 {tokens} tokens 不压缩',
+      summaryDefault: '静默 30 分钟后压缩 · 可压缩历史低于 8000 tokens 不压缩',
       pageIntro: '所有保存均立即生效，无需重启插件。',
       tabsLabel: 'Claw tools 设置分区',
       tabPresets: 'Agent 预设',
@@ -145,8 +145,8 @@ window.__ModuleLoader__.load({
       intro: '当 IM 机器人会话在一段时间内没有新消息时，自动在会话内执行 /compact 压缩历史，让下一次消息从更短、可缓存的上下文开始。只作用于 IM 托管会话（飞书 / 微信等机器人），不触碰普通 Web 会话。',
       idleLabel: '静默窗口',
       idleHint: '一条消息之后，多久没有任何新活动触发压缩。正在运行的对话不会被中断，会顺延一个窗口。',
-      tokensLabel: '最小上下文压力',
-      tokensHint: '上下文小于该值时不做压缩，避免为很短的对话白做摘要。',
+      tokensLabel: '最小可压缩历史',
+      tokensHint: '可压缩历史（当前会话去掉系统提示与最后一条保留消息）小于该值时不做压缩，避免对很小的历史重做摘要。',
       unitMinutes: '分钟',
       unitTokens: 'tokens',
       overridden: '已覆盖',
@@ -225,8 +225,8 @@ window.__ModuleLoader__.load({
       sessionNoBots: '当前没有机器人。',
     }
     const en = {
-      summary: 'Compacts after {minutes} min idle · skips below {tokens} tokens',
-      summaryDefault: 'Compacts after 30 min idle · skips below 8000 tokens',
+      summary: 'Compacts after {minutes} min idle · skips compactable history below {tokens} tokens',
+      summaryDefault: 'Compacts after 30 min idle · skips compactable history below 8000 tokens',
       pageIntro: 'All saves apply immediately, with no plugin restart.',
       tabsLabel: 'Claw tools sections',
       tabPresets: 'Agent presets',
@@ -254,8 +254,8 @@ window.__ModuleLoader__.load({
       intro: 'When an IM bot conversation sees no new message for a while, /compact runs inside the session so the next message starts from a shorter, cacheable context. Only hosted IM sessions (Feishu / Weixin bots) are touched; ordinary Web sessions are never compacted.',
       idleLabel: 'Idle window',
       idleHint: 'How long a conversation waits without any new activity before compaction. A running turn is never interrupted; the attempt is deferred by one window.',
-      tokensLabel: 'Minimum context pressure',
-      tokensHint: 'Sessions below this pressure are left alone: summarising a tiny history costs more than it saves.',
+      tokensLabel: 'Minimum compactable history',
+      tokensHint: 'Compactable history (the conversation minus its system prompt and the retained last message) below this value is left alone: re-summarising a tiny history cannot shrink it and only costs a summary request.',
       unitMinutes: 'min',
       unitTokens: 'tokens',
       overridden: 'Overridden',

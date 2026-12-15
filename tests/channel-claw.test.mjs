@@ -44,7 +44,7 @@ const DISPATCH_COMPOSITION = {
  * `sessions` overrides the default hosted-session record per session id (for dispatcher-key/composition variants);
  * `llm` is returned by `ctx.get('llm')` and is where capability validation reads the advertised levels.
  */
-function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm, sessionTitle, imConnector } = {}) {
+function setup({ hostedIds = ['sess-im'], pressure, measure, compact, sessions, llm, sessionTitle, imConnector } = {}) {
   const listeners = new Map()
   const listenerOptions = []
   const calls = { compact: [], created: [], disposed: [] }
@@ -65,7 +65,9 @@ function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm, sess
     }),
   }
   // `tokenMeter` is read through `ctx.get` (a Host-level service the plugin resolves optionally); passing pressure
-  // through the factory keeps the small-history test independent of how the fake command runtime behaves.
+  // or surface nodes through the factory keeps the small-history tests independent of the fake command runtime.
+  // `measure` is the list of surface nodes `tokenMeter.measure(session)` reports (`{seq, tokens}`); `pressure` is the
+  // legacy `contextPressure` fallback used when `measure` is absent.
   const ctx = {
     im,
     commands,
@@ -74,8 +76,11 @@ function setup({ hostedIds = ['sess-im'], pressure, compact, sessions, llm, sess
       list: () => [...agents.values()],
     },
     get(name) {
-      if (name === 'tokenMeter' && pressure !== undefined) {
-        return { contextPressure: () => ({ pressureTokens: pressure }) }
+      if (name === 'tokenMeter' && (pressure !== undefined || measure !== undefined)) {
+        return {
+          ...(pressure === undefined ? {} : { contextPressure: () => ({ pressureTokens: pressure }) }),
+          ...(measure === undefined ? {} : { measure: () => ({ nodes: measure }) }),
+        }
       }
       if (name === 'llm') return llm
       if (name === 'sessionTitle') return sessionTitle
@@ -208,6 +213,84 @@ test('ignores ordinary sessions and small histories', async () => {
   assert.deepEqual(calls2.compact, [])
   dispose()
   dispose2()
+})
+
+test('the minTokens gate measures compactable history, not raw prompt pressure or fixed system overhead', async () => {
+  // High provider-reported prompt pressure (system prompt + tools) with a tiny compactable history: skip.
+  const small = setup({ pressure: 50_000, measure: [{ seq: 1, tokens: 3_000 }, { seq: 2, tokens: 1_000 }, { seq: 3, tokens: 500 }] })
+  const disposeSmall = apply(small.ctx, { idleMs: 40, minTokens: 8_000 })
+  const smallAgent = makeAgent('sess-im')
+  small.agents.set('sess-im', smallAgent)
+  small.emit('agent/created', { agent: smallAgent })
+  await sleep(120)
+  assert.deepEqual(small.calls.compact, [], '4000 compactable history tokens are below 8000 even though prompt pressure is 50k')
+  disposeSmall()
+
+  // A system prompt counted in the surface nodes is excluded from the compactable sum.
+  const withSystem = setup({
+    pressure: 50_000,
+    measure: [{ seq: 1, tokens: 7_000 }, { seq: 2, tokens: 1_000 }, { seq: 3, tokens: 500 }],
+  })
+  const disposeSystem = apply(withSystem.ctx, { idleMs: 40, minTokens: 8_000 })
+  const systemAgent = {
+    session: {
+      id: 'sess-im',
+      header: { id: 'sess-im' },
+      eventAt: seq => (seq === 1 ? { type: 'system/message' } : { type: 'user/message' }),
+    },
+    ctx: { get: () => undefined },
+  }
+  withSystem.agents.set('sess-im', systemAgent)
+  withSystem.emit('agent/created', { agent: systemAgent })
+  await sleep(120)
+  assert.deepEqual(withSystem.calls.compact, [], 'the 7000-token system prompt must not count as compactable history')
+  disposeSystem()
+
+  // Enough compactable history: compact even when the provider pressure field is absent.
+  const enough = setup({ measure: [{ seq: 1, tokens: 9_000 }, { seq: 2, tokens: 1_000 }, { seq: 3, tokens: 500 }] })
+  const disposeEnough = apply(enough.ctx, { idleMs: 40, minTokens: 8_000 })
+  const enoughAgent = makeAgent('sess-im')
+  enough.agents.set('sess-im', enoughAgent)
+  enough.emit('agent/created', { agent: enoughAgent })
+  await sleep(120)
+  assert.deepEqual(enough.calls.compact, ['sess-im'], '10000 compactable tokens pass the 8000 floor')
+  disposeEnough()
+
+  // No compactable history at all (only one surface node): skip even with the threshold disabled.
+  const empty = setup({ measure: [{ seq: 1, tokens: 5_000 }] })
+  const disposeEmpty = apply(empty.ctx, { idleMs: 40, minTokens: 0 })
+  const emptyAgent = makeAgent('sess-im')
+  empty.agents.set('sess-im', emptyAgent)
+  empty.emit('agent/created', { agent: emptyAgent })
+  await sleep(120)
+  assert.deepEqual(empty.calls.compact, [], 'a single retained node cannot be compacted')
+  disposeEmpty()
+})
+
+test('compaction checkpoints and runtime-context snapshots do not re-arm the idle timer', async () => {
+  const { ctx, calls, agents, emit } = setup()
+  const dispose = apply(ctx, { idleMs: 40, minTokens: 0 })
+  const agent = makeAgent('sess-im')
+  agents.set('sess-im', agent)
+  emit('agent/created', { agent })
+  await sleep(80)
+  assert.deepEqual(calls.compact, ['sess-im'], 'first idle window compacts once')
+
+  // The synthesized checkpoint (source.kind compact-checkpoint) must not schedule another idle compaction.
+  emit('session/event', { header: { id: 'sess-im' } }, { type: 'user/message', data: { source: { kind: 'compact-checkpoint' } } })
+  await sleep(100)
+  assert.deepEqual(calls.compact, ['sess-im'], 'a checkpoint message must not start another idle window')
+
+  // A turn runtime-context snapshot is not real activity either.
+  emit('session/event', { header: { id: 'sess-im' } }, { type: 'user/message', data: { source: { kind: 'runtime-context' } } })
+  await sleep(100)
+  assert.deepEqual(calls.compact, ['sess-im'], 'a runtime-context snapshot must not start another idle window')
+
+  // A real user message is activity and starts the window again.
+  emit('session/event', { header: { id: 'sess-im' } }, { type: 'user/message', data: { source: { kind: 'im', form: 'relay' } } })
+  await sleep(80)
+  assert.deepEqual(calls.compact, ['sess-im', 'sess-im'], 'a real user message re-arms the idle window')
+  dispose()
 })
 
 test('clears timers on dispose and exposes sane defaults', async () => {
