@@ -18,15 +18,25 @@
  *
  * ## Layout: one focused panel per tab, rows instead of a narrow stacked form
  *
- * The Plugins detail page offers a wide content column (about 960px in the shipped web shell), but the four settings
- * groups are independent tasks. Stacking all four as narrow 640px cards made the page very long, left dead space on
- * the right and stretched selects across the full width of the card. The page therefore uses the available width
- * (`max-width: 960px`) and a tab bar: Reasoning effort, Bot sessions, Commands & permissions, Idle compaction. Only
- * the selected group renders, keeping each task short; drafts live in the page component, so switching tabs keeps
- * unsaved edits. Each group is one card whose rows align identity/description on the left and the control on the
- * right; the action footer (save/reset/status) stays inside the card. Small screens collapse rows to a single column.
- * The tab list is a real ARIA tablist (arrow/Home/End keys move between tabs) and uses `data-claw-tab` attributes so
- * automated checks can address tabs/panels/controls deterministically.
+ * The Plugins detail page offers a wide content column (about 960px in the shipped web shell), but the settings
+ * groups are independent tasks. Stacking all of them as narrow 640px cards made the page very long, left dead space
+ * on the right and stretched selects across the full width of the card. The page therefore uses the available width
+ * (`max-width: 960px`) and a tab bar: Agent presets, Reasoning effort, Bot sessions, Commands & permissions, Idle
+ * compaction. Only the selected group renders, keeping each task short; drafts live in the page component, so
+ * switching tabs keeps unsaved edits. Each group is one card whose rows align identity/description on the left and
+ * the control on the right; the action footer (save/reset/status) stays inside the card. Small screens collapse rows
+ * to a single column. The tab list is a real ARIA tablist (arrow/Home/End keys move between tabs) and uses
+ * `data-claw-tab` attributes so automated checks can address tabs/panels/controls deterministically.
+ *
+ * ## Agent presets section
+ *
+ * The first tab chooses the two role presets Claw tools ships: `claw-admin` for admins (the bot owner plus
+ * `commandAdmins`) and `claw-user` for everyone else. Each bot row has two dropdowns fed by the optional
+ * `remote.agentPresets` roster (the same roster the Bots page uses), with "Follow Bots page" (`''`) as the first
+ * option and a free-text fallback when the roster cannot be read. Absent map entries mean the built-in defaults;
+ * entries equal to a default are omitted on save so returning to defaults leaves no empty override in the profile
+ * patch. The Host routes messages by sender role into independent dispatcher sessions using the chosen presets; the
+ * `presetHint` copy and the docs explain that commands then act only on the sender's own role session.
  *
  * ## Why all settings are edited live
  *
@@ -56,14 +66,15 @@
  *
  * ## Bot-sessions section
  *
- * The sessions tab lists each connector bot's dispatcher session and offers a one-click clear (per bot and for all
- * bots). Listing and clearing go through the Host's authenticated same-origin connection route
+ * The sessions tab groups each connector bot with its native, admin and normal-user dispatcher sessions (role
+ * presets create independent admin/user sessions). Each session, each bot and all bots can be cleared in one click.
+ * Listing and clearing go through the Host's authenticated same-origin connection route
  * `GET/POST /api/claw-tools/sessions` rather than a generated Remote: the row is plain ESM, and the browser already
  * holds an authenticated same-origin connection. The Host resets sessions with the native `im.sessions.reset`
- * (equivalent to `/new`); this page only confirms the result and reloads the list. Clear buttons carry a
- * `data-claw-clear="<sourceId>"` / `data-claw-clear="all"` attribute so the target is explicit in tests and tooling.
- * When the route is absent (a non-web composition) or the request fails, the tab explains the failure instead of
- * hiding the button.
+ * (equivalent to `/new`); this page only confirms the result and reloads the list. Clear buttons carry
+ * `data-claw-clear="<sourceId>|<role>"` (one session), `data-claw-clear="<sourceId>"` (all sessions of one bot) or
+ * `data-claw-clear="all"` so the target is explicit in tests and tooling. When the route is absent (a non-web
+ * composition) or the request fails, the tab explains the failure instead of hiding the button.
  *
  * ## Units and drafts
  *
@@ -98,6 +109,9 @@ window.__ModuleLoader__.load({
     const DEFAULT_MIN_TOKENS = 8000
     /** Matches the Host schema's 7-day sanity bound; minutes rather than ms because the field is minutes. */
     const MAX_MINUTES = 7 * 24 * 60
+    /** Built-in Claw presets (declared in cordis.patch.yml); absent map entries resolve to these on the Host. */
+    const DEFAULT_ADMIN_PRESET = 'claw-admin'
+    const DEFAULT_USER_PRESET = 'claw-user'
 
     // Flat dictionaries with `{name}` placeholders: the locale service interpolates values, and the `format` fallback
     // below uses the same syntax so both paths behave identically.
@@ -106,10 +120,27 @@ window.__ModuleLoader__.load({
       summaryDefault: '静默 30 分钟后压缩 · 低于 8000 tokens 不压缩',
       pageIntro: '所有保存均立即生效，无需重启插件。',
       tabsLabel: 'Claw tools 设置分区',
+      tabPresets: 'Agent 预设',
       tabEffort: '思考强度',
       tabSessions: '机器人会话',
       tabPermissions: '命令与权限',
       tabCompaction: '空闲压缩',
+      presetIntro: '为管理员和普通用户分别选择 Agent 预设。默认管理员用 claw-admin（shell、文件、网络、技能、子代理等），普通用户用 claw-user（安全对话与网页查询）；两者各自使用独立会话与上下文，按发送者身份自动路由。选择「跟随 Bots 页」则使用该机器人在 Bots 页的当前预设。管理员 = 机器人所有者 + 命令与权限中的管理员发送者 ID。',
+      presetRefresh: '刷新',
+      presetLoading: '正在读取机器人与预设列表…',
+      presetUnavailable: '未挂载 Bots 页（IM 连接器界面），无法列出机器人；仍可恢复默认。',
+      presetError: '读取机器人失败：{message}',
+      presetNoBots: '还没有机器人；请先在 Bots 页创建。',
+      presetAdminLabel: '管理员预设',
+      presetUserLabel: '普通用户预设',
+      presetNativeLabel: 'Bots 页预设：{preset}',
+      presetFollowNative: '跟随 Bots 页（{preset}）',
+      presetFallbackPlaceholder: '预设 id（留空跟随 Bots 页）',
+      presetHint: '预设只决定 Agent 的能力组合；模型路由与思考强度仍按本页「思考强度」和 Bots 页配置。角色会话里 /new、/clear、/stop、/status、/compact 只作用于发送者自己的角色会话；未配置角色预设的机器人保持原生分发与命令行为。',
+      presetFallbackHint: '预设列表不可用时可直接填写 preset id；留空表示跟随 Bots 页当前预设。',
+      presetSave: '保存 Agent 预设',
+      presetReset: '全部恢复默认',
+      presetSaved: '已保存，立即生效',
       intro: '当 IM 机器人会话在一段时间内没有新消息时，自动在会话内执行 /compact 压缩历史，让下一次消息从更短、可缓存的上下文开始。只作用于 IM 托管会话（飞书 / 微信等机器人），不触碰普通 Web 会话。',
       idleLabel: '静默窗口',
       idleHint: '一条消息之后，多久没有任何新活动触发压缩。正在运行的对话不会被中断，会顺延一个窗口。',
@@ -167,7 +198,7 @@ window.__ModuleLoader__.load({
       permSaved: '已保存，立即生效',
       permHint: '管理员名单与权限规则即时生效；清空名单时请先确认机器人所有者可用（或保留一条管理员 ID）。',
       sessionSection: '机器人会话',
-      sessionIntro: '一键清除机器人对话的会话上下文（dispatcher）：清除后相当于在聊天里发送 /new，下一次消息会开启全新的上下文。不会删除历史日志，也不会改动机器人配置、登录凭据或聊天准入。',
+      sessionIntro: '一键清除机器人对话的会话上下文（dispatcher）：默认、管理员、普通用户各自独立，清除后相当于在聊天里发送 /new，下一次消息会开启全新的上下文。不会删除历史日志，也不会改动机器人配置、登录凭据或聊天准入。',
       sessionLoading: '正在读取机器人会话…',
       sessionLoadError: '读取机器人会话失败：{message}',
       sessionRefresh: '刷新会话状态',
@@ -177,13 +208,17 @@ window.__ModuleLoader__.load({
       sessionStatusRunning: '运行中',
       sessionStatusIdle: '在线空闲',
       sessionStatusCold: '未连接（冷会话）',
+      sessionRoleNative: '默认',
+      sessionRoleAdmin: '管理员',
+      sessionRoleUser: '普通用户',
+      sessionBotClear: '清除此机器人全部会话',
       sessionClearOne: '清除此会话',
       sessionClearAll: '一键清除全部机器人会话',
       sessionClearing: '正在清除…',
       sessionCleared: '已清除 {count} 个机器人会话，下一轮消息将使用新上下文。',
       sessionNothing: '没有可清除的会话。',
       sessionClearError: '清除会话失败：{message}',
-      sessionHint: '清除按钮只作用于当前机器人列表中的 dispatcher 会话，等同原生 /new；正在运行的回合会被取消。',
+      sessionHint: '清除按钮只作用于当前机器人列表中的 dispatcher 会话（默认、管理员、普通用户各自独立），等同原生 /new；正在运行的回合会被取消。',
       sessionNoBots: '当前没有机器人。',
     }
     const en = {
@@ -191,10 +226,27 @@ window.__ModuleLoader__.load({
       summaryDefault: 'Compacts after 30 min idle · skips below 8000 tokens',
       pageIntro: 'All saves apply immediately, with no plugin restart.',
       tabsLabel: 'Claw tools sections',
+      tabPresets: 'Agent presets',
       tabEffort: 'Reasoning effort',
       tabSessions: 'Bot sessions',
       tabPermissions: 'Commands & permissions',
       tabCompaction: 'Idle compaction',
+      presetIntro: 'Pick an Agent preset for admins and normal users separately. By default admins use claw-admin (shell, files, web, skills, subagents, …) and everyone else uses claw-user (safe chat and web lookup); each role gets its own session and context, routed by sender identity. Choosing "Follow Bots page" uses the bot\'s current Bots-page preset. Admins are the bot owner plus the admin sender IDs from Commands & permissions.',
+      presetRefresh: 'Refresh',
+      presetLoading: 'Reading bots and preset roster…',
+      presetUnavailable: 'The Bots page (IM connector UI) is not mounted, so bots cannot be listed; overrides can still be reset.',
+      presetError: 'Reading bots failed: {message}',
+      presetNoBots: 'No bots yet; create one on the Bots page first.',
+      presetAdminLabel: 'Admin preset',
+      presetUserLabel: 'Normal user preset',
+      presetNativeLabel: 'Bots page preset: {preset}',
+      presetFollowNative: 'Follow Bots page ({preset})',
+      presetFallbackPlaceholder: 'Preset id (empty follows Bots page)',
+      presetHint: 'Presets only choose an agent\'s capability composition; model route and reasoning effort still come from the Reasoning effort tab and the Bots page. In role sessions /new, /clear, /stop, /status and /compact only act on the sender\'s own role session; bots without role presets keep native dispatch and command behaviour.',
+      presetFallbackHint: 'When the preset roster is unavailable, type a preset id manually; empty follows the Bots page preset.',
+      presetSave: 'Save agent presets',
+      presetReset: 'Reset all to default',
+      presetSaved: 'Saved; takes effect immediately',
       intro: 'When an IM bot conversation sees no new message for a while, /compact runs inside the session so the next message starts from a shorter, cacheable context. Only hosted IM sessions (Feishu / Weixin bots) are touched; ordinary Web sessions are never compacted.',
       idleLabel: 'Idle window',
       idleHint: 'How long a conversation waits without any new activity before compaction. A running turn is never interrupted; the attempt is deferred by one window.',
@@ -252,7 +304,7 @@ window.__ModuleLoader__.load({
       permSaved: 'Saved; takes effect immediately',
       permHint: 'The admin list and rules apply immediately. When clearing the list, keep at least one admin id unless the bot has a recorded owner.',
       sessionSection: 'Bot sessions',
-      sessionIntro: 'Clear one or all bot conversation contexts (dispatcher sessions) in one click. Clearing is equivalent to sending /new in the chat: the next message starts a fresh context. History logs are kept; bot configuration, credentials and chat access are untouched.',
+      sessionIntro: 'Clear one or all bot conversation contexts (dispatcher sessions) in one click. Native, admin and normal-user sessions are independent; clearing is equivalent to sending /new in the chat: the next message starts a fresh context. History logs are kept; bot configuration, credentials and chat access are untouched.',
       sessionLoading: 'Reading bot sessions…',
       sessionLoadError: 'Reading bot sessions failed: {message}',
       sessionRefresh: 'Refresh sessions',
@@ -262,13 +314,17 @@ window.__ModuleLoader__.load({
       sessionStatusRunning: 'running',
       sessionStatusIdle: 'online, idle',
       sessionStatusCold: 'cold (not connected)',
+      sessionRoleNative: 'Default',
+      sessionRoleAdmin: 'Admin',
+      sessionRoleUser: 'User',
+      sessionBotClear: 'Clear all sessions of this bot',
       sessionClearOne: 'Clear session',
       sessionClearAll: 'Clear all bot sessions',
       sessionClearing: 'Clearing…',
       sessionCleared: 'Cleared {count} bot session(s); the next message starts a new context.',
       sessionNothing: 'Nothing to clear.',
       sessionClearError: 'Clearing sessions failed: {message}',
-      sessionHint: 'Clear buttons only touch dispatcher sessions of the listed bots, equivalent to native /new; a running turn is cancelled.',
+      sessionHint: 'Clear buttons only touch dispatcher sessions of the listed bots (native, admin and normal-user sessions are independent), equivalent to native /new; a running turn is cancelled.',
       sessionNoBots: 'No bots.',
     }
 
@@ -320,14 +376,15 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Readers for the bot-effort section, filled by the optional `remote.imConnector` / `remote.models` child
-     * injection in `apply`. Kept in one module-scoped object because `plugins.row.config` passes the component only
-     * the Host form; a single page instance exists per browser page, and the readers are cleared when the optional
-     * child is disposed.
+     * Readers for the bot-dependent sections, filled by the optional `remote.imConnector` / `remote.models` /
+     * `remote.agentPresets` child injections in `apply`. Kept in one module-scoped object because
+     * `plugins.row.config` passes the component only the Host form; a single page instance exists per browser page,
+     * and each reader is cleared when its optional child is disposed.
      */
     const pageServices = {
       loadBots: undefined,
       loadCatalog: undefined,
+      loadPresets: undefined,
     }
 
     /** Authenticated same-origin route the Host plugin registers for bot-session listing/clearing. */
@@ -346,13 +403,16 @@ window.__ModuleLoader__.load({
       return body.bots
     }
 
-    /** Ask the Host to clear one bot's session (sourceId) or all listed bots (undefined); resolves the result body. */
-    async function clearBotSessions(sourceId) {
+    /**
+     * Ask the Host to clear sessions: `{}` clears all, `{ sourceId }` all sessions of one bot, and
+     * `{ sourceId, role }` one dispatcher session. Resolves the result body.
+     */
+    async function clearBotSessions(payload = {}) {
       const response = await fetch(SESSIONS_PATH, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify(sourceId === undefined ? {} : { sourceId }),
+        body: JSON.stringify(payload),
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok || body.ok !== true) throw new Error(body && body.error ? body.error : `HTTP ${response.status}`)
@@ -399,6 +459,20 @@ window.__ModuleLoader__.load({
       return result && result.ok ? result.value : null
     }
 
+    /**
+     * Read the Agent preset roster (the same roster the Bots page uses), or null when unavailable.
+     *
+     * Broken declarations are filtered out like the Bots page does; the page still offers a free-text fallback when
+     * the whole roster cannot be read, so an operator can type a preset id manually.
+     */
+    async function readPresets(remote) {
+      const result = await withTimeout(remote.agentPresets.list(), 6000, 'agent preset roster did not answer')
+      if (!result || result.ok !== true || !result.value || !Array.isArray(result.value.presets)) return null
+      return result.value.presets
+        .filter(row => row !== null && typeof row === 'object' && typeof row.id === 'string' && row.broken === undefined)
+        .map(row => ({ id: row.id, name: typeof row.name === 'string' && row.name !== '' ? row.name : row.id }))
+    }
+
     /** Source id of one bot, the key of its admission rule and of its `botEffort` override. */
     function sourceIdOf(bot) {
       return `im-connector:${bot.id}`
@@ -441,6 +515,45 @@ window.__ModuleLoader__.load({
         rules[name] = rule === 'all' || rule === 'admins' ? rule : ''
       }
       return { access, adminsText: admins.join('\n'), rules }
+    }
+
+    /** Read one role-preset map, keeping explicit empty strings (they mean "follow the Bots-page preset"). */
+    function presetMapFrom(raw) {
+      const map = {}
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [sourceId, value] of Object.entries(raw)) {
+          if (typeof value === 'string') map[sourceId] = value.trim()
+        }
+      }
+      return map
+    }
+
+    /** Draft of the two role-preset maps from the accepted Host values (absent entries fall back at render time). */
+    function presetDraftFrom(state) {
+      const value = state && state.value && typeof state.value === 'object' ? state.value : {}
+      return {
+        admin: presetMapFrom(value.botAdminPreset),
+        user: presetMapFrom(value.botUserPreset),
+      }
+    }
+
+    /** Built-in default preset of one role; an absent map entry uses it. */
+    function defaultPresetOf(role) {
+      return role === 'admin' ? DEFAULT_ADMIN_PRESET : DEFAULT_USER_PRESET
+    }
+
+    /**
+     * Whether one bot's role preset differs from the inherited base in the user layer.
+     *
+     * The map is compared per key instead of whole-dict so one bot's override does not badge every bot; an explicit
+     * `''` (follow Bots page) is an override when the base has no such entry.
+     */
+    function presetOverridden(state, role, sourceId) {
+      const field = role === 'admin' ? 'botAdminPreset' : 'botUserPreset'
+      const user = state && state.user && typeof state.user === 'object' ? presetMapFrom(state.user[field]) : {}
+      if (!Object.prototype.hasOwnProperty.call(user, sourceId)) return false
+      const base = state && state.base && typeof state.base === 'object' ? presetMapFrom(state.base[field]) : {}
+      return user[sourceId] !== base[sourceId]
     }
 
     /**
@@ -543,7 +656,22 @@ window.__ModuleLoader__.load({
 .claw-btn--danger { background: transparent; border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
 .claw-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
 .claw-btn--sm { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12px; }
+.claw-role-controls { display: flex; flex: 0 0 auto; align-items: flex-end; gap: 12px; }
+.claw-role-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.claw-role-field-head { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 11.5px; }
+.claw-role-field .claw-select { min-width: 190px; }
+.claw-bot-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 13px 18px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.claw-bot-group:last-child { border-bottom: none; }
+.claw-bot-head { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.claw-bot-head .claw-btn { margin-left: auto; }
+.claw-session-line { display: flex; align-items: center; gap: 10px; min-width: 0; padding-top: 4px; }
+.claw-session-line-main { display: flex; flex: 1 1 auto; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.claw-session-line > .claw-btn { flex: 0 0 auto; }
 @media (max-width: 760px) {
+  .claw-role-controls { flex: none; flex-direction: column; align-items: stretch; width: 100%; }
+  .claw-role-field .claw-select { width: 100%; min-width: 0; }
+  .claw-bot-head .claw-btn { margin-left: 0; }
+  .claw-session-line { flex-wrap: wrap; }
   .claw-row { flex-direction: column; align-items: stretch; gap: 10px; }
   .claw-row-control { flex: none; flex-wrap: wrap; }
   .claw-input, .claw-input--num, .claw-input--effort, .claw-select { width: 100%; max-width: none; }
@@ -552,8 +680,9 @@ window.__ModuleLoader__.load({
 `
 
     /** Tab keys in display order; each key maps to its tab label dictionary key. */
-    const TAB_ORDER = ['effort', 'sessions', 'permissions', 'compaction']
+    const TAB_ORDER = ['presets', 'effort', 'sessions', 'permissions', 'compaction']
     const TAB_LABELS = {
+      presets: 'tabPresets',
       effort: 'tabEffort',
       sessions: 'tabSessions',
       permissions: 'tabPermissions',
@@ -576,6 +705,12 @@ window.__ModuleLoader__.load({
             pageServices.loadBots = undefined
             pageServices.loadCatalog = undefined
           }, 'dsh-channel-claw: bot readers')
+        })
+        // Optional child: the preset roster feeds the Agent presets tab's dropdowns; without it the tab falls back to
+        // preset-id text inputs, so the page never depends on the Bots/Agent-preset UI packages to load.
+        ctx.inject(['remote', 'remote.agentPresets'], (scope) => {
+          pageServices.loadPresets = () => readPresets(scope.remote)
+          scope.effect(() => () => { pageServices.loadPresets = undefined }, 'dsh-channel-claw: preset reader')
         })
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config',
@@ -615,6 +750,13 @@ window.__ModuleLoader__.load({
       const [effortStatus, setEffortStatus] = React.useState('idle')
       const [effortMessage, setEffortMessage] = React.useState('')
       const [reloadTick, setReloadTick] = React.useState(0)
+      // Role Agent preset section state: the preset roster (from remote.agentPresets), the two role maps draft and the
+      // save/status line, mirroring the effort section's volatile save pattern.
+      const [presets, setPresets] = React.useState(null)
+      const [presetsState, setPresetsState] = React.useState('loading')
+      const [presetDraft, setPresetDraft] = React.useState(() => presetDraftFrom(state))
+      const [presetStatus, setPresetStatus] = React.useState('idle')
+      const [presetMessage, setPresetMessage] = React.useState('')
       // Command-permission section state; same draft/save pattern as the other sections.
       const [permDraft, setPermDraft] = React.useState(() => permissionDraftFrom(state))
       const [permStatus, setPermStatus] = React.useState('idle')
@@ -627,9 +769,9 @@ window.__ModuleLoader__.load({
       const [sessionStatus, setSessionStatus] = React.useState('idle')
       const [sessionMessage, setSessionMessage] = React.useState('')
       const [sessionsTick, setSessionsTick] = React.useState(0)
-      // Active tab: the effort tab is the most frequent task, so it opens first; switching never unmounts the page,
-      // so drafts and status lines survive tab changes.
-      const [tab, setTab] = React.useState('effort')
+      // Active tab: the new Agent presets tab leads; switching never unmounts the page, so drafts and status lines
+      // survive tab changes.
+      const [tab, setTab] = React.useState('presets')
 
       // Re-sync the drafts whenever the Host accepts a new revision: under the page's serial write queue every
       // accepted write (this page's save/reset or another surface's edit) bumps the revision, so this is the single
@@ -645,6 +787,9 @@ window.__ModuleLoader__.load({
         setPermDraft(permissionDraftFrom(state))
         setPermStatus('idle')
         setPermMessage('')
+        setPresetDraft(presetDraftFrom(state))
+        setPresetStatus('idle')
+        setPresetMessage('')
       }, [revision])
 
       // Read the bot list and model catalog once per mount/refresh. A missing remote child (no Bots page in this
@@ -672,6 +817,31 @@ window.__ModuleLoader__.load({
             if (cancelled) return
             setBotsError(error && error.message ? error.message : String(error))
             setBotsState('error')
+          }
+        })()
+        return () => { cancelled = true }
+      }, [reloadTick])
+
+      // Read the preset roster once per mount/refresh. A missing remote child (or a refused list call) becomes an
+      // explanatory state and switches the preset controls to free-text ids, never hiding the role configuration.
+      React.useEffect(() => {
+        let cancelled = false
+        if (typeof pageServices.loadPresets !== 'function') {
+          setPresets(null)
+          setPresetsState('unavailable')
+          return undefined
+        }
+        setPresetsState('loading')
+        void (async () => {
+          try {
+            const roster = await pageServices.loadPresets()
+            if (cancelled) return
+            setPresets(roster)
+            setPresetsState(roster === null || roster === undefined ? 'unavailable' : 'ready')
+          } catch {
+            if (cancelled) return
+            setPresets(null)
+            setPresetsState('unavailable')
           }
         })()
         return () => { cancelled = true }
@@ -887,17 +1057,22 @@ window.__ModuleLoader__.load({
       )
 
       const sessionCsrf = sessionBusy !== ''
-      const activeSessionCount = botSessions.filter(bot => bot && bot.session !== null).length
+      const activeSessionCount = botSessions.reduce((total, bot) => total + (bot && Array.isArray(bot.sessions) ? bot.sessions.length : 0), 0)
 
-      // Clear one bot's session or every listed bot's session. The Host resets dispatcher sessions with the native
-      // IM reset; the page only reloads the list afterwards and reports how many were cleared (or that none existed).
-      const clearSessions = async (sourceId) => {
+      // Clear one dispatcher session ({kind:'session'}), every session of one bot ({kind:'bot'}) or every listed
+      // session ({kind:'all'}). The Host resets via the native IM reset; the page reloads the list afterwards and
+      // reports how many sessions were cleared (or that none existed).
+      const clearSessions = async (target) => {
         if (sessionCsrf) return
-        setSessionBusy(sourceId === undefined ? 'all' : sourceId)
+        const busyKey = target.kind === 'all' ? 'all' : target.kind === 'bot' ? target.sourceId : `${target.sourceId}|${target.role}`
+        setSessionBusy(busyKey)
         setSessionStatus('idle')
         setSessionMessage('')
         try {
-          const result = await clearBotSessions(sourceId)
+          const payload = target.kind === 'all'
+            ? {}
+            : target.kind === 'bot' ? { sourceId: target.sourceId } : { sourceId: target.sourceId, role: target.role }
+          const result = await clearBotSessions(payload)
           const count = Number.isFinite(result.count) ? result.count : 0
           setSessionStatus('saved')
           setSessionMessage(count > 0 ? t('sessionCleared', { count }) : t('sessionNothing'))
@@ -910,49 +1085,232 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** Render one bot's session row: identity and session details on the left, its clear button on the right. */
-      const renderSessionRow = (bot) => {
-        const session = bot && bot.session ? bot.session : null
+      /** Role badge label and class of one dispatcher session. */
+      const sessionRoleBadge = (role) => role === 'admin'
+        ? { label: t('sessionRoleAdmin'), className: 'claw-badge claw-badge--override' }
+        : role === 'user'
+          ? { label: t('sessionRoleUser'), className: 'claw-badge' }
+          : { label: t('sessionRoleNative'), className: 'claw-badge' }
+
+      /** Render one session line inside a bot group: role badge, session details and its clear button. */
+      const renderSessionLine = (sourceId, session) => {
+        const role = typeof session.role === 'string' ? session.role : 'native'
+        const badge = sessionRoleBadge(role)
+        const statusText = session.status === 'running' ? t('sessionStatusRunning')
+          : session.status === 'idle' ? t('sessionStatusIdle') : t('sessionStatusCold')
+        const statusClass = session.status === 'running' ? ' claw-pill--warn' : session.status === 'idle' ? ' claw-pill--ok' : ''
+        const busyHere = sessionBusy === `${sourceId}|${role}`
+        return h('div', {
+          className: 'claw-session-line',
+          key: session.key || `${sourceId}|${role}`,
+          'data-claw-session': `${sourceId}|${role}`,
+        },
+        h('span', { className: badge.className }, badge.label),
+        h('div', { className: 'claw-session-line-main' },
+          h('code', { className: 'claw-code' }, session.sessionId),
+          h('span', { className: 'claw-meta' }, '·'),
+          h('span', { className: 'claw-meta' }, t('sessionChats', { chats: Array.isArray(session.bindings) ? session.bindings.length : 0 })),
+          h('span', { className: `claw-pill${statusClass}` }, statusText),
+        ),
+        h('button', {
+          type: 'button',
+          className: 'claw-btn claw-btn--danger claw-btn--sm',
+          disabled: sessionCsrf,
+          'data-claw-clear': `${sourceId}|${role}`,
+          onClick: () => { void clearSessions({ kind: 'session', sourceId, role }) },
+        }, busyHere ? t('sessionClearing') : t('sessionClearOne')),
+        )
+      }
+
+      /** Render one bot group: identity, per-bot clear action and the native/admin/user session lines. */
+      const renderSessionGroup = (bot) => {
         const sourceId = bot && typeof bot.sourceId === 'string' ? bot.sourceId : ''
+        const sessions = bot && Array.isArray(bot.sessions) ? bot.sessions : []
         const label = bot.label || bot.botId || sourceId
         const platform = bot && typeof bot.platform === 'string' ? bot.platform : ''
         const botId = bot && typeof bot.botId === 'string' ? bot.botId : ''
-        const statusText = session === null
-          ? ''
-          : session.status === 'running' ? t('sessionStatusRunning')
-            : session.status === 'idle' ? t('sessionStatusIdle') : t('sessionStatusCold')
-        const statusClass = session === null
-          ? ''
-          : session.status === 'running' ? ' claw-pill--warn'
-            : session.status === 'idle' ? ' claw-pill--ok' : ''
-        const busyHere = sessionBusy === sourceId
-        return h('div', { className: 'claw-row', key: sourceId, 'data-claw-session': sourceId },
+        const busyBot = sessionBusy === sourceId
+        return h('div', { className: 'claw-bot-group', key: sourceId, 'data-claw-bot': sourceId },
+          h('div', { className: 'claw-bot-head' },
+            h('span', { className: 'claw-row-label' }, label),
+            platform ? h('span', { className: 'claw-badge' }, platform) : null,
+            botId ? h('span', { className: 'claw-meta' }, botId) : null,
+            sessions.length > 0
+              ? h('button', {
+                  type: 'button',
+                  className: 'claw-btn claw-btn--ghost claw-btn--sm',
+                  disabled: sessionCsrf,
+                  'data-claw-clear': sourceId,
+                  onClick: () => { void clearSessions({ kind: 'bot', sourceId }) },
+                }, busyBot ? t('sessionClearing') : t('sessionBotClear'))
+              : null,
+          ),
+          sessions.length === 0
+            ? h('p', { className: 'claw-row-hint' }, t('sessionNoSession'))
+            : sessions.map(session => renderSessionLine(sourceId, session)),
+        )
+      }
+
+      // -------------------------------------------------------------------------------------------------------
+      // Agent presets (role) section
+
+      const presetBusy = presetStatus === 'saving'
+      const presetDisabled = !writable || presetBusy
+      const hasPresetOverride = overridden(state, 'botAdminPreset') || overridden(state, 'botUserPreset')
+      const roster = Array.isArray(presets) ? presets : null
+
+      /** Effective draft value of one role for one bot: explicit draft/saved value, else the built-in default. */
+      const presetValueOf = (role, sourceId) => {
+        const map = presetDraft[role] ?? {}
+        if (Object.prototype.hasOwnProperty.call(map, sourceId)) return map[sourceId]
+        return defaultPresetOf(role)
+      }
+
+      /** Update one role draft value and clear a stale result line, like the other sections' inputs. */
+      const setPresetValue = (role, sourceId, value) => {
+        setPresetDraft((current) => ({ ...current, [role]: { ...(current[role] ?? {}), [sourceId]: value } }))
+        if (presetStatus === 'saved' || presetStatus === 'refused' || presetStatus === 'failed') {
+          setPresetStatus('idle')
+          setPresetMessage('')
+        }
+      }
+
+      /**
+       * Normalize one role draft into the map written to the Host.
+       *
+       * Entries equal to the built-in default are omitted (absence means the default on the Host), explicit `''`
+       * (follow the Bots-page preset) and other preset ids are kept. Entries for bots not in the current list are
+       * preserved when they are non-default so a missing Bots page does not drop other bots' overrides.
+       */
+      const buildPresetMap = (role, botsList) => {
+        const fallback = defaultPresetOf(role)
+        const map = presetDraft[role] ?? {}
+        const next = {}
+        const seen = new Set()
+        for (const bot of botsList) {
+          const sourceId = sourceIdOf(bot)
+          seen.add(sourceId)
+          const raw = Object.prototype.hasOwnProperty.call(map, sourceId) ? map[sourceId] : fallback
+          const value = typeof raw === 'string' ? raw.trim() : fallback
+          if (value !== fallback) next[sourceId] = value
+        }
+        for (const [sourceId, raw] of Object.entries(map)) {
+          if (seen.has(sourceId)) continue
+          const value = typeof raw === 'string' ? raw.trim() : fallback
+          if (value !== fallback) next[sourceId] = value
+        }
+        return next
+      }
+
+      // Save both role maps in one mutation fused to the revision: empty maps are unset so returning every bot to
+      // the built-in defaults leaves no empty-map override behind in the profile patch.
+      const savePresets = async () => {
+        if (presetDisabled || botsState !== 'ready') return
+        setPresetStatus('saving')
+        setPresetMessage('')
+        const admin = buildPresetMap('admin', bots)
+        const user = buildPresetMap('user', bots)
+        const ops = []
+        for (const [field, map] of [['botAdminPreset', admin], ['botUserPreset', user]]) {
+          if (Object.keys(map).length === 0) ops.push({ op: 'unset', path: [field] })
+          else ops.push({ op: 'set', path: [field], value: map })
+        }
+        try {
+          const ok = await form.mutate(ops, state.revision)
+          setPresetStatus(ok ? 'saved' : 'refused')
+          if (!ok) setPresetMessage(t('refused'))
+        } catch (error) {
+          setPresetStatus('failed')
+          setPresetMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
+        }
+      }
+
+      // Reset removes both role maps from the user layer: every bot falls back to the built-in claw-admin/claw-user.
+      const resetPresets = async () => {
+        if (presetDisabled) return
+        setPresetStatus('saving')
+        setPresetMessage('')
+        try {
+          const ok = await form.mutate([
+            { op: 'unset', path: ['botAdminPreset'] },
+            { op: 'unset', path: ['botUserPreset'] },
+          ], state.revision)
+          setPresetStatus(ok ? 'saved' : 'refused')
+          if (!ok) setPresetMessage(t('refused'))
+        } catch (error) {
+          setPresetStatus('failed')
+          setPresetMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
+        }
+      }
+
+      /**
+       * Render one role preset control: a roster select when the roster is available, otherwise a text input.
+       *
+       * The select always offers "Follow Bots page" (an explicit `''` map value) plus every usable preset; a configured
+       * or default value missing from the roster stays as an extra option so the page never silently drops it.
+       * The text fallback uses the same value semantics: empty input stores `''` (follow native), any other string is
+       * a preset id the Host validates when routing.
+       */
+      const renderPresetControl = (role, bot, sourceId, nativePreset) => {
+        const controlId = `cc-${role}Preset-${sourceId}`
+        const value = presetValueOf(role, sourceId)
+        if (roster !== null) {
+          const options = [{ id: '', name: t('presetFollowNative', { preset: nativePreset || '—' }) }]
+          for (const entry of roster) options.push({ id: entry.id, name: entry.name || entry.id })
+          if (value !== '' && !options.some(option => option.id === value)) options.push({ id: value, name: value })
+          return h('select', {
+            id: controlId,
+            className: 'claw-select',
+            value,
+            disabled: presetDisabled,
+            'data-claw-preset-role': role,
+            'data-claw-preset-bot': sourceId,
+            onChange: event => setPresetValue(role, sourceId, event.target.value),
+          }, options.map(option => h('option', { key: option.id, value: option.id }, option.name)))
+        }
+        return h('input', {
+          id: controlId,
+          className: 'claw-input claw-input--effort',
+          type: 'text',
+          value,
+          disabled: presetDisabled,
+          placeholder: t('presetFallbackPlaceholder'),
+          'data-claw-preset-role': role,
+          'data-claw-preset-bot': sourceId,
+          onChange: event => setPresetValue(role, sourceId, event.target.value),
+        })
+      }
+
+      /** Render one bot's preset row: identity/native preset on the left, admin and normal-user selects on the right. */
+      const renderPresetRow = (bot) => {
+        const sourceId = sourceIdOf(bot)
+        const dispatch = bot.access && bot.access.dispatch ? bot.access.dispatch : undefined
+        const nativePreset = dispatch && typeof dispatch.agentPreset === 'string' ? dispatch.agentPreset : ''
+        const adminOver = presetOverridden(state, 'admin', sourceId)
+        const userOver = presetOverridden(state, 'user', sourceId)
+        return h('div', { className: 'claw-row', key: sourceId, 'data-claw-bot': sourceId },
           h('div', { className: 'claw-row-main' },
             h('div', { className: 'claw-row-title' },
-              h('span', { className: 'claw-row-label' }, label),
-              platform ? h('span', { className: 'claw-badge' }, platform) : null,
-              botId ? h('span', { className: 'claw-meta' }, botId) : null,
+              h('span', { className: 'claw-row-label' }, bot.label || bot.id),
+              bot.platform ? h('span', { className: 'claw-badge' }, bot.platform) : null,
+              h('span', { className: 'claw-route' }, t('presetNativeLabel', { preset: nativePreset || '—' })),
             ),
-            session === null
-              ? h('p', { className: 'claw-row-hint' }, t('sessionNoSession'))
-              : h('p', { className: 'claw-row-hint claw-session-meta' },
-                  h('span', { className: 'claw-meta' }, t('sessionIdLabel')),
-                  ' ',
-                  h('code', { className: 'claw-code' }, session.sessionId),
-                  h('span', { className: 'claw-meta' }, ' · '),
-                  h('span', { className: 'claw-meta' }, t('sessionChats', { chats: Array.isArray(session.bindings) ? session.bindings.length : 0 })),
-                  ' ',
-                  h('span', { className: `claw-pill${statusClass}` }, statusText),
-                ),
           ),
-          h('div', { className: 'claw-row-control' },
-            h('button', {
-              type: 'button',
-              className: 'claw-btn claw-btn--danger claw-btn--sm',
-              disabled: sessionCsrf || session === null,
-              'data-claw-clear': sourceId,
-              onClick: () => { void clearSessions(sourceId) },
-            }, busyHere ? t('sessionClearing') : t('sessionClearOne')),
+          h('div', { className: 'claw-role-controls' },
+            h('div', { className: 'claw-role-field' },
+              h('div', { className: 'claw-role-field-head' },
+                h('label', { htmlFor: `cc-adminPreset-${sourceId}` }, t('presetAdminLabel')),
+                adminOver ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
+              ),
+              renderPresetControl('admin', bot, sourceId, nativePreset),
+            ),
+            h('div', { className: 'claw-role-field' },
+              h('div', { className: 'claw-role-field-head' },
+                h('label', { htmlFor: `cc-userPreset-${sourceId}` }, t('presetUserLabel')),
+                userOver ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
+              ),
+              renderPresetControl('user', bot, sourceId, nativePreset),
+            ),
           ),
         )
       }
@@ -1087,6 +1445,51 @@ window.__ModuleLoader__.load({
         return null
       }
 
+      const renderPresetsPanel = () => h('div', {
+        className: 'claw-panel', role: 'tabpanel', id: 'claw-panel-presets',
+        'aria-labelledby': 'claw-tab-presets', 'data-claw-panel': 'presets',
+      },
+      h('div', { className: 'claw-panel-head' },
+        h('p', { className: 'claw-panel-desc' }, t('presetIntro')),
+        h('button', {
+          type: 'button',
+          className: 'claw-btn claw-btn--secondary claw-btn--sm',
+          disabled: botsState === 'loading',
+          onClick: () => setReloadTick(tick => tick + 1),
+        }, t('presetRefresh')),
+      ),
+      h('div', { className: 'claw-rows' },
+        botsState === 'loading'
+          ? h('div', { className: 'claw-empty' }, t('effortLoading'))
+          : botsState === 'unavailable'
+            ? h('div', { className: 'claw-empty' }, t('presetUnavailable'))
+            : botsState === 'error'
+              ? h('div', { className: 'claw-empty claw-empty--error', role: 'alert' }, t('presetError', { message: botsError }))
+              : bots.length === 0
+                ? h('div', { className: 'claw-empty' }, t('presetNoBots'))
+                : bots.map(renderPresetRow),
+      ),
+      h('div', { className: 'claw-panel-foot' },
+        h('div', { className: 'claw-actions' },
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--primary',
+            disabled: presetDisabled || botsState !== 'ready',
+            onClick: savePresets,
+          }, presetBusy ? t('saving') : t('presetSave')),
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--secondary',
+            disabled: presetDisabled || !hasPresetOverride,
+            onClick: resetPresets,
+          }, t('presetReset')),
+          renderStatus(presetStatus, presetMessage, t('presetSaved')),
+        ),
+        h('p', { className: 'claw-foot-hint' }, t('presetHint')),
+        presetsState !== 'ready' ? h('p', { className: 'claw-foot-hint' }, t('presetFallbackHint')) : null,
+      ),
+    )
+
       const renderEffortPanel = () => h('div', {
         className: 'claw-panel', role: 'tabpanel', id: 'claw-panel-effort',
         'aria-labelledby': 'claw-tab-effort', 'data-claw-panel': 'effort',
@@ -1151,7 +1554,7 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'claw-empty claw-empty--error', role: 'alert' }, t('sessionLoadError', { message: sessionsError }))
             : botSessions.length === 0
               ? h('div', { className: 'claw-empty' }, t('sessionNoBots'))
-              : botSessions.map(renderSessionRow),
+              : botSessions.map(renderSessionGroup),
       ),
       h('div', { className: 'claw-panel-foot' },
         h('div', { className: 'claw-actions' },
@@ -1160,7 +1563,7 @@ window.__ModuleLoader__.load({
             className: 'claw-btn claw-btn--danger',
             disabled: sessionCsrf || sessionsState !== 'ready' || activeSessionCount === 0,
             'data-claw-clear': 'all',
-            onClick: () => { void clearSessions(undefined) },
+            onClick: () => { void clearSessions({ kind: 'all' }) },
           }, sessionBusy === 'all' ? t('sessionClearing') : t('sessionClearAll')),
           renderStatus(sessionStatus, sessionMessage, sessionMessage),
         ),
@@ -1296,11 +1699,12 @@ window.__ModuleLoader__.load({
     )
 
       const renderPanel = {
+        presets: renderPresetsPanel,
         effort: renderEffortPanel,
         sessions: renderSessionPanel,
         permissions: renderPermissionsPanel,
         compaction: renderCompactionPanel,
-      }[tab] ?? renderEffortPanel
+      }[tab] ?? renderPresetsPanel
 
       // Roving tabindex keyboard model: Left/Right wrap around the tab order and Home/End jump to the ends; the
       // newly selected tab receives focus after React commits it. Movement is relative to the tab that received the

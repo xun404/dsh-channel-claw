@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Claw tools",
-    "description": "Tools that work alongside bots: idle context compaction, per-bot model reasoning effort, extended chat commands with configurable permissions (/help, /whoami, /effort; privileged commands can be limited to admins), and one-click clearing of bot sessions. The native Bots page and IM commands plugin stay untouched.",
+    "description": "Tools that work alongside bots: two built-in Agent presets (admin and normal user) routed into independent sessions by sender role, idle context compaction, per-bot model reasoning effort, extended chat commands with configurable permissions (/help, /whoami, /effort; privileged commands can be limited to admins), and one-click clearing of bot sessions. The native Bots page and IM commands plugin stay untouched.",
     "detail": "docs/DETAIL.md"
   }
 }
