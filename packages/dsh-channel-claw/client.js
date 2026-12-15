@@ -33,6 +33,15 @@
  * the Host plugin applies them to the dispatcher agents without changing the native Bots page. When the Bots page or
  * model catalog is not mounted, the section explains why it cannot list bots and still allows clearing overrides.
  *
+ * ## Commands & permissions section
+ *
+ * The third section edits the command policy consumed by the host's prepended `im/message` listener: the global
+ * access mode for privileged commands, the admin sender ids (one per line; `/whoami` exposes the id) and optional
+ * per-command overrides for `/stop`, `/new`, `/clear`, `/compact` and `/effort <level>`. These fields are volatile
+ * row configuration like the others, so saving reconfigures the running command gate without a remount. Admin
+ * entries and rule values are free-form ids/levels from the operator; the host validates nothing here because
+ * matching happens against real message senders, and an unknown rule key is ignored by the command layer.
+ *
  * ## Units and drafts
  *
  * The Host stores `idleMs` in milliseconds while a person thinks in minutes. The page converts at the boundary
@@ -105,6 +114,27 @@ window.__ModuleLoader__.load({
       effortRefresh: '刷新',
       effortNoBots: '还没有机器人；请先在 Bots 页创建。',
       effortNoOverride: '当前没有覆盖项',
+      permSection: '命令与权限',
+      permIntro: '内建命令只响应已 @ 机器人的斜杠命令。只读命令（/help、/status、/whoami、/effort 查看）始终所有人可用；特权命令（/stop、/new、/clear、/compact、/effort 设置）按以下规则控制，不修改原生 IM 命令插件。',
+      permAccessLabel: '特权命令权限',
+      permAccessAll: '所有人可执行（原生默认）',
+      permAccessAdmins: '仅管理员与机器人所有者',
+      permAdminsLabel: '管理员发送者 ID（每行一个）',
+      permAdminsHint: '支持用户 ID（ou_xxx、o9cq…@im.wechat）、平台:用户ID（weixin:o9cq…）或 botId|用户ID；聊天里发 /whoami 可查看发送者 ID。机器人所有者（Bots 页记录）自动视为管理员。',
+      permRulesLabel: '按命令覆盖（可选）',
+      permRulesHint: '留空跟随上面的全局权限；也可按命令单独放宽或收紧。',
+      permRuleFollow: '跟随全局',
+      permRuleAll: '所有人',
+      permRuleAdmins: '仅管理员',
+      permCmdStop: '停止会话 /stop',
+      permCmdNew: '新建会话 /new',
+      permCmdClear: '清除会话 /clear',
+      permCmdCompact: '压缩上下文 /compact',
+      permCmdEffort: '设置思考强度 /effort <级别>',
+      permSave: '保存命令权限',
+      permReset: '恢复默认权限',
+      permSaved: '已保存，立即生效',
+      permHint: '管理员名单与权限规则即时生效；清空名单时请先确认机器人所有者可用（或保留一条管理员 ID）。',
     }
     const en = {
       summary: 'Compacts after {minutes} min idle · skips below {tokens} tokens',
@@ -145,6 +175,27 @@ window.__ModuleLoader__.load({
       effortRefresh: 'Refresh',
       effortNoBots: 'No bots yet; create one on the Bots page first.',
       effortNoOverride: 'No overrides',
+      permSection: 'Chat commands & permissions',
+      permIntro: 'Built-in commands only answer addressed slash commands. Read-only commands (/help, /status, /whoami, viewing /effort) stay open to everyone; privileged commands (/stop, /new, /clear, /compact, setting /effort) follow the rules below. The native IM commands plugin is not modified.',
+      permAccessLabel: 'Privileged command access',
+      permAccessAll: 'Everyone (native default)',
+      permAccessAdmins: 'Admins and the bot owner only',
+      permAdminsLabel: 'Admin sender IDs (one per line)',
+      permAdminsHint: 'Accepts a bare user id (ou_xxx, o9cq…@im.wechat), platform:userId (weixin:o9cq…), or botId|userId. Send /whoami in the chat to see your sender id. The bot owner recorded on the Bots page always counts as an admin.',
+      permRulesLabel: 'Per-command overrides (optional)',
+      permRulesHint: 'Empty follows the global access above; use an override to open or restrict one command.',
+      permRuleFollow: 'Follow global',
+      permRuleAll: 'Everyone',
+      permRuleAdmins: 'Admins only',
+      permCmdStop: 'Stop sessions /stop',
+      permCmdNew: 'New session /new',
+      permCmdClear: 'Clear session /clear',
+      permCmdCompact: 'Compact history /compact',
+      permCmdEffort: 'Set effort /effort <level>',
+      permSave: 'Save command permissions',
+      permReset: 'Reset command permissions',
+      permSaved: 'Saved; takes effect immediately',
+      permHint: 'The admin list and rules apply immediately. When clearing the list, keep at least one admin id unless the bot has a recorded owner.',
     }
 
     /** Interpolate one dictionary entry; unknown keys stay visible so a missing translation is noticeable in review. */
@@ -268,6 +319,27 @@ window.__ModuleLoader__.load({
       return user && typeof user === 'object' && !Array.isArray(user) ? user : {}
     }
 
+    /** Command names that can carry a per-command permission override (mirrors GUARDED_COMMANDS on the host). */
+    const PERMISSION_COMMANDS = ['stop', 'new', 'clear', 'compact', 'effort']
+
+    /** Draft of the command-permission section from the accepted Host values. `rules[name] === ''` follows global. */
+    function permissionDraftFrom(state) {
+      const value = state && state.value && typeof state.value === 'object' ? state.value : {}
+      const access = value.commandAccess === 'admins' ? 'admins' : 'all'
+      const admins = Array.isArray(value.commandAdmins)
+        ? value.commandAdmins.filter(entry => typeof entry === 'string')
+        : []
+      const rawRules = value.commandRules && typeof value.commandRules === 'object' && !Array.isArray(value.commandRules)
+        ? value.commandRules
+        : {}
+      const rules = {}
+      for (const name of PERMISSION_COMMANDS) {
+        const rule = rawRules[name]
+        rules[name] = rule === 'all' || rule === 'admins' ? rule : ''
+      }
+      return { access, adminsText: admins.join('\n'), rules }
+    }
+
     /**
      * Advertised reasoning choices for one bot route from the model catalog.
      *
@@ -298,6 +370,10 @@ window.__ModuleLoader__.load({
       badge: { fontSize: '11px', padding: '1px 6px', borderRadius: '999px', border: '1px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)' },
       input: { height: '32px', width: '180px', boxSizing: 'border-box', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', outline: 'none' },
       select: { height: '32px', minWidth: '260px', maxWidth: '100%', padding: '0 8px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '13px' },
+      selectSmall: { height: '30px', minWidth: '150px', padding: '0 8px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '12px' },
+      textarea: { width: '100%', maxWidth: '440px', minHeight: '66px', boxSizing: 'border-box', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '12px', lineHeight: 1.5, resize: 'vertical', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+      ruleList: { display: 'flex', flexDirection: 'column', gap: '8px' },
+      ruleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' },
       botList: { display: 'flex', flexDirection: 'column' },
       botRow: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 0', borderBottom: '1px solid var(--dsw-alias-border-l1)' },
       meta: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
@@ -339,6 +415,10 @@ window.__ModuleLoader__.load({
       const [effortStatus, setEffortStatus] = React.useState('idle')
       const [effortMessage, setEffortMessage] = React.useState('')
       const [reloadTick, setReloadTick] = React.useState(0)
+      // Command-permission section state; same draft/save pattern as the other sections.
+      const [permDraft, setPermDraft] = React.useState(() => permissionDraftFrom(state))
+      const [permStatus, setPermStatus] = React.useState('idle')
+      const [permMessage, setPermMessage] = React.useState('')
 
       // Re-sync the drafts whenever the Host accepts a new revision: under the page's serial write queue every
       // accepted write (this page's save/reset or another surface's edit) bumps the revision, so this is the single
@@ -351,6 +431,9 @@ window.__ModuleLoader__.load({
         setMessage('')
         setEffortStatus('idle')
         setEffortMessage('')
+        setPermDraft(permissionDraftFrom(state))
+        setPermStatus('idle')
+        setPermMessage('')
       }, [revision])
 
       // Read the bot list and model catalog once per mount/refresh. A missing remote child (no Bots page in this
@@ -498,6 +581,78 @@ window.__ModuleLoader__.load({
           setEffortMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
         }
       }
+
+      const permBusy = permStatus === 'saving'
+      const permDisabled = !writable || permBusy
+      const hasPermOverride = overridden(state, 'commandAccess') || overridden(state, 'commandAdmins') || overridden(state, 'commandRules')
+
+      // Saving normalizes the admin list (one id per line, trimmed, blank lines dropped) and keeps only known
+      // per-command overrides with valid values; everything else falls back to the global mode on the host.
+      const savePermissions = async () => {
+        if (permDisabled) return
+        setPermStatus('saving')
+        setPermMessage('')
+        const admins = String(permDraft.adminsText ?? '').split(/\r?\n/).map(entry => entry.trim()).filter(Boolean)
+        const rules = {}
+        for (const name of PERMISSION_COMMANDS) {
+          const rule = permDraft.rules[name]
+          if (rule === 'all' || rule === 'admins') rules[name] = rule
+        }
+        try {
+          const ok = await form.mutate([
+            { op: 'set', path: ['commandAccess'], value: permDraft.access === 'admins' ? 'admins' : 'all' },
+            { op: 'set', path: ['commandAdmins'], value: admins },
+            { op: 'set', path: ['commandRules'], value: rules },
+          ], state.revision)
+          setPermStatus(ok ? 'saved' : 'refused')
+          if (!ok) setPermMessage(t('refused'))
+        } catch (error) {
+          setPermStatus('failed')
+          setPermMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
+        }
+      }
+
+      // Clearing all three user-layer overrides returns the command gate to the native-compatible default: everyone
+      // may run privileged commands, no admin list, no per-command rules.
+      const resetPermissions = async () => {
+        if (permDisabled) return
+        setPermStatus('saving')
+        setPermMessage('')
+        try {
+          const ok = await form.mutate([
+            { op: 'unset', path: ['commandAccess'] },
+            { op: 'unset', path: ['commandAdmins'] },
+            { op: 'unset', path: ['commandRules'] },
+          ], state.revision)
+          setPermStatus(ok ? 'saved' : 'refused')
+          if (!ok) setPermMessage(t('refused'))
+        } catch (error) {
+          setPermStatus('failed')
+          setPermMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
+        }
+      }
+
+      /** Render one per-command override row: label on the left, select on the right. */
+      const renderRuleRow = (name, label) => h('div', { style: styles.ruleRow, key: name },
+        h('label', { style: styles.label, htmlFor: `cc-rule-${name}` }, label),
+        h('select', {
+          id: `cc-rule-${name}`,
+          style: styles.selectSmall,
+          value: permDraft.rules[name] ?? '',
+          disabled: permDisabled,
+          onChange: (event) => {
+            const next = event.target.value === 'all' || event.target.value === 'admins' ? event.target.value : ''
+            setPermDraft((current) => ({ ...current, rules: { ...current.rules, [name]: next } }))
+            if (permStatus === 'saved' || permStatus === 'refused' || permStatus === 'failed') {
+              setPermStatus('idle')
+              setPermMessage('')
+            }
+          },
+        },
+        h('option', { value: '' }, t('permRuleFollow')),
+        h('option', { value: 'all' }, t('permRuleAll')),
+        h('option', { value: 'admins' }, t('permRuleAdmins'))),
+      )
 
       /**
        * Render one bot row: its label, platform/model route, override marker and the effort control.
@@ -668,6 +823,85 @@ window.__ModuleLoader__.load({
             effortStatus === 'failed' || effortStatus === 'refused' ? h('span', { style: styles.error, role: 'alert' }, effortMessage) : null,
           ),
           botsState === 'ready' ? h('p', { style: styles.hint }, t('effortHint')) : null,
+        ),
+        h('section', { style: styles.section, 'aria-label': t('permSection') },
+          h('h3', { style: styles.heading }, t('permSection')),
+          h('p', { style: styles.hint }, t('permIntro')),
+          h('div', { style: styles.field },
+            h('div', { style: styles.labelRow },
+              h('label', { htmlFor: 'cc-commandAccess', style: styles.label }, t('permAccessLabel')),
+              overridden(state, 'commandAccess') ? h('span', { style: styles.badge }, t('overridden')) : null,
+            ),
+            h('select', {
+              id: 'cc-commandAccess',
+              style: styles.select,
+              value: permDraft.access,
+              disabled: permDisabled,
+              onChange: (event) => {
+                setPermDraft((current) => ({ ...current, access: event.target.value === 'admins' ? 'admins' : 'all' }))
+                if (permStatus === 'saved' || permStatus === 'refused' || permStatus === 'failed') {
+                  setPermStatus('idle')
+                  setPermMessage('')
+                }
+              },
+            },
+            h('option', { value: 'all' }, t('permAccessAll')),
+            h('option', { value: 'admins' }, t('permAccessAdmins'))),
+          ),
+          h('div', { style: styles.field },
+            h('div', { style: styles.labelRow },
+              h('label', { htmlFor: 'cc-commandAdmins', style: styles.label }, t('permAdminsLabel')),
+              overridden(state, 'commandAdmins') ? h('span', { style: styles.badge }, t('overridden')) : null,
+            ),
+            h('textarea', {
+              id: 'cc-commandAdmins',
+              style: styles.textarea,
+              rows: 3,
+              spellCheck: false,
+              value: permDraft.adminsText,
+              disabled: permDisabled,
+              placeholder: 'ou_xxx\nweixin:o9cq...\nbot-9fdf...|o9cq...',
+              onChange: (event) => {
+                setPermDraft((current) => ({ ...current, adminsText: event.target.value }))
+                if (permStatus === 'saved' || permStatus === 'refused' || permStatus === 'failed') {
+                  setPermStatus('idle')
+                  setPermMessage('')
+                }
+              },
+            }),
+            h('p', { style: styles.hint }, t('permAdminsHint')),
+          ),
+          h('div', { style: styles.field },
+            h('div', { style: styles.labelRow },
+              h('span', { style: styles.label }, t('permRulesLabel')),
+              overridden(state, 'commandRules') ? h('span', { style: styles.badge }, t('overridden')) : null,
+            ),
+            h('p', { style: styles.hint }, t('permRulesHint')),
+            h('div', { style: styles.ruleList },
+              renderRuleRow('stop', t('permCmdStop')),
+              renderRuleRow('new', t('permCmdNew')),
+              renderRuleRow('clear', t('permCmdClear')),
+              renderRuleRow('compact', t('permCmdCompact')),
+              renderRuleRow('effort', t('permCmdEffort')),
+            ),
+          ),
+          h('div', { style: styles.actions },
+            h('button', {
+              type: 'button',
+              style: styles.primary(permDisabled),
+              disabled: permDisabled,
+              onClick: savePermissions,
+            }, permBusy ? t('saving') : t('permSave')),
+            h('button', {
+              type: 'button',
+              style: styles.secondary(permDisabled || !hasPermOverride),
+              disabled: permDisabled || !hasPermOverride,
+              onClick: resetPermissions,
+            }, t('permReset')),
+            permStatus === 'saved' ? h('span', { style: styles.ok, role: 'status' }, t('permSaved')) : null,
+            permStatus === 'failed' || permStatus === 'refused' ? h('span', { style: styles.error, role: 'alert' }, permMessage) : null,
+          ),
+          h('p', { style: styles.hint }, t('permHint')),
         ),
         !writable ? h('p', { style: styles.note }, t('readonly')) : null,
         h('p', { style: styles.note }, t('restartHint')),

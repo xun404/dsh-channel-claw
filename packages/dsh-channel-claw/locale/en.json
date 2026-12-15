@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Claw tools",
-    "description": "Tools that work alongside bots: currently idle context compaction (runs /compact after a quiet window) and per-bot model reasoning effort (Low/High/Max, with the native Bots page untouched), with room for more bot tooling and settings.",
+    "description": "Tools that work alongside bots: idle context compaction, per-bot model reasoning effort, and extended chat commands with configurable permissions (/help, /whoami, /effort; privileged commands can be limited to admins). The native Bots page and IM commands plugin stay untouched.",
     "detail": "docs/DETAIL.md"
   }
 }
