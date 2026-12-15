@@ -7,7 +7,15 @@
  * misses messages depending on the server. This module stores them through `ctx.storageDomain`, so they live beside
  * the IM host's own domains and never in the source tree.
  *
- * Storage is optional: a composition without `storageDomain` keeps the state in memory, exactly as before.
+ * Storage is optional: a composition without `storageDomain` keeps the state in memory, exactly as before. That is a
+ * deliberate degradation, not a failure: a headless test or a minimal composition still polls, it just restarts from
+ * an empty cursor after a process exit (acceptable there, costly in production, which is why the web profile — which
+ * provides `storageDomain` — persists).
+ *
+ * Why `version: 1` on the domain: the storage layer migrates a record by domain version; bumping it is the hook for
+ * changing the record shape later without guessing the old one. `accounts` is keyed by `appId` (one bot per row) so
+ * a second bot of the same profile does not overwrite the first one's cursor. `updatedAt` is diagnostic only (it makes
+ * a stale row visible in the storage file and has no behaviour attached).
  *
  * @module @dsh-channel/im-adapter-weixin/state
  */

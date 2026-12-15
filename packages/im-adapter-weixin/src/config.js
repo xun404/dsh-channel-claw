@@ -4,6 +4,14 @@
  * One instance runs per bot: the connector passes the stored platform options plus the secret (bot token) as
  * configuration, so `appId` and `token` are produced by the platform plugin and never typed by a user.
  *
+ * Why both a Schemastery schema and `resolveConfig`:
+ * - The schema is what the IM host validates a bot's stored configuration against and what the settings projection
+ *   reads. `token` carries `role('secret')` so any settings/schema surface redacts it instead of echoing the bot
+ *   credential; `appId` and `token` are required because a bot cannot poll without both.
+ * - `resolveConfig` produces the plain runtime object the bot actually reads. It applies the same defaults without
+ *   relying on the Cordis config pipeline, so tests and programmatic construction work with a partial object and
+ *   nothing in the adapter has to think about `undefined` fields. Keep the two in sync: a new field belongs in both.
+ *
  * @module @dsh-channel/im-adapter-weixin/config
  */
 
@@ -46,6 +54,8 @@ export const Config = z.object({
  * @returns {object} resolved configuration.
  */
 export function resolveConfig(config) {
+  // The adapter receives either the schema-parsed object or a hand-built test object; optional nested groups default
+  // to `{}` here so a caller can pass only what it cares about (for example `{ appId, token }`).
   const reconnect = config.reconnect ?? {}
   const media = config.media ?? {}
   return {

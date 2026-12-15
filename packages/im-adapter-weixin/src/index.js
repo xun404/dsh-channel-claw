@@ -1,6 +1,10 @@
 /**
  * Weixin adapter entry: the class the IM connector mounts, one instance per bot.
  *
+ * Why one flat barrel: the connector resolves a platform's adapter by class and its provisioning/readiness helpers
+ * import protocol facts (base URLs, error codes, state domain). Re-exporting them from one entry keeps the connector
+ * from reaching into internal files and keeps the module graph acyclic (API -> CDN, config -> API, bot -> all).
+ *
  * @module @dsh-channel/im-adapter-weixin
  */
 

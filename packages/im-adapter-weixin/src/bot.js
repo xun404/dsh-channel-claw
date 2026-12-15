@@ -8,6 +8,25 @@
  * - the `text` mode (`./modes/text.js`) and the outbound `sendmessage` call, resolving hops through the CDN;
  * - `satori:` resource reads for inbound pictures/files, downloaded lazily and decrypted on demand.
  *
+ * Design notes (why this class is shaped this way):
+ * - **Adapter, not a daemon.** The official IM connector mounts one instance per bot and owns start/stop/status.
+ *   `connect` starts the poll loop and returns immediately; `disconnect` aborts it, flushes durable state and sends
+ *   a best-effort stop notice. Nothing here registers global services, so unloading the row disposes the bot cleanly.
+ * - **Recovery facts are persisted, not rebuilt.** The `get_updates_buf` cursor and per-chat `context_token` are
+ *   written through the `weixin_channel` storage domain (see `state.js`) and restored before the first poll. Writes
+ *   are debounced 500 ms because one poll can advance the cursor and several tokens at once; `closeState` flushes the
+ *   pending write so a clean shutdown never loses the latest cursor.
+ * - **Lazy media.** Inbound media is never downloaded during decode: the content element carries a `satori:` URL and
+ *   the IM host fetches it only when the agent asks for it. `mediaCache` is a bounded (512) process-local map from
+ *   message id to media items; after a restart an old resource URL returns 404 until the message is seen again —
+ *   an accepted tradeoff against persisting media metadata (the CDN copy is what actually matters).
+ * - **Typing is cosmetic.** Ticket lookup, send and clear are all best-effort and never fail a turn; the ticket is
+ *   cached per user because it is valid for an hour and the reference client fetches it the same way.
+ * - **One send path.** Every outbound message goes through `sendPayload`, which resolves the `context_token` (reply
+ *   context), builds the single `item_list`, records the returned message id and clears typing in a `finally`.
+ *   Idempotency keys from the core map onto `client_id`, so a retried publication reuses the same client id and the
+ *   backend can deduplicate it.
+ *
  * @module @dsh-channel/im-adapter-weixin/bot
  */
 
@@ -37,7 +56,13 @@ function sleep(ms, signal) {
   })
 }
 
-/** Client id of one outbound message; stable across the retries of one publication. */
+/**
+ * Client id of one outbound message; stable across the retries of one publication.
+ *
+ * The core passes `idempotencyKey` when it may retry a publication (for example after a transport failure with
+ * `published: 'unknown'`). Reusing it as the `client_id` lets the backend collapse duplicates; without a key the
+ * message gets a fresh UUID so two identical texts in a row stay two messages.
+ */
 function clientIdFor(options) {
   return options?.idempotencyKey ? `dsh-weixin-${options.idempotencyKey}` : `dsh-weixin-${randomUUID()}`
 }
@@ -52,6 +77,10 @@ function clientIdFor(options) {
 function mediaItemOf(mediaKind, key, label) {
   const upload = parseUploadKey(key)
   if (!upload) throw new PlatformError('invalid', 'weixin: upload key is malformed')
+  // Protocol quirk that must be preserved: `image_item.media.aes_key`, `file_item`, `voice_item` and `video_item`
+  // carry `base64(hex string)` (the key's 32 hex characters encoded as ASCII), while `image_item.aeskey` carries the
+  // raw 16 bytes. `cdn.parseAesKey` accepts both encodings, so a mismatch here would only show up on download, not
+  // on upload. Do not "unify" these two lines without checking the reference clients.
   const aesKeyBase64 = Buffer.from(upload.aeskeyHex, 'hex').toString('base64')
   const media = {
     encrypt_query_param: upload.downloadParam,
@@ -131,8 +160,10 @@ export class WeixinBot extends Adapter {
     this.state = undefined
     this.stateTable = undefined
     this.stateTimer = undefined
-    /** `typing_ticket` per user, valid for one hour (the reference fetches it the same way). */
+    /** `typing_ticket` per user, valid for one hour (the reference fetches it the same way). Keeping the cache in
+     * memory only is fine: a restart simply fetches a fresh ticket on the next message. */
     this.typingTickets = new Map()
+    /** Users whose typing indicator is currently on, so `stopTyping` only sends status 2 when it was sent status 1. */
     this.typingSent = new Set()
   }
 
@@ -157,7 +188,13 @@ export class WeixinBot extends Adapter {
     }
   }
 
-  /** Schedule one durable write of the current state; bursts coalesce. */
+  /**
+   * Schedule one durable write of the current state; bursts coalesce.
+   *
+   * A single `getupdates` answer can carry several messages, each updating a context token, plus a new cursor. One
+   * debounced write per burst keeps the storage file from being rewritten per message; the 500 ms window is well
+   * inside one long-poll cycle, so the persisted cursor lags the server by at most one poll.
+   */
   persistSoon() {
     if (!this.stateTable || this.stateTimer) return
     this.stateTimer = setTimeout(() => {
@@ -258,15 +295,21 @@ export class WeixinBot extends Adapter {
           this.syncBuf = result.syncBuf
           this.persistSoon()
         }
+        // The backend may ask for a different long-poll window; adopt it but clamp to a sane range so a bad answer
+        // cannot make the loop spin (too small) or ignore disconnect for minutes (too large). The clamp is also the
+        // reason this stays a runtime field instead of the persisted config.
         if (typeof result.longPollingTimeoutMs === 'number' && result.longPollingTimeoutMs > 0) {
           this.config.longPollTimeoutMs = Math.min(Math.max(result.longPollingTimeoutMs, 5_000), 120_000)
         }
         for (const message of result.msgs) {
           if (signal.aborted) break
+          // Record the reply token and media references before dispatching: the agent turn may call
+          // `im_read_image` or reply while this loop is still iterating, and both need the token/media present.
           if (typeof message.context_token === 'string' && message.context_token && message.from_user_id) {
             this.contextTokens.set(String(message.from_user_id), message.context_token)
             this.persistSoon()
           }
+          // Typing is fire-and-forget: a slow ticket lookup must not delay message dispatch or the next poll.
           void this.startTyping(message)
           rememberMedia(this.mediaCache, message)
           const session = decodeMessage(this, message)
@@ -281,12 +324,17 @@ export class WeixinBot extends Adapter {
         if (this.status !== Status.ONLINE) this.online()
       } catch (error) {
         if (signal.aborted) break
+        // An expired session is terminal for this connection: retrying cannot help, and a saved cursor from the dead
+        // session would make the next login skip messages. Clear the state, report offline so the Bots page asks for
+        // a re-scan, and end the loop instead of spinning.
         if (error instanceof WeixinApiError && error.sessionExpired) {
           await this.clearState()
           this.offline(error)
           this.ctx.logger.error(`weixin[${this.selfId}]: session expired; scan the QR code again`)
           return
         }
+        // Exponential backoff capped at 2^5 (32x) times the base interval, then bounded by MAX_BACKOFF_MS. The first
+        // two failures stay `online` on purpose: a single blip should not flash the bot offline in the UI.
         this.failures += 1
         const delay = Math.min(MAX_BACKOFF_MS, this.config.reconnect.retryIntervalMs * 2 ** Math.min(this.failures - 1, 5))
         this.ctx.logger.warn(`weixin[${this.selfId}]: poll failed (${String(error)}); retry in ${delay}ms`)
@@ -353,6 +401,10 @@ export class WeixinBot extends Adapter {
     if (parts[0] !== 'weixin' || parts[1] !== this.selfId || parts[2] !== 'media') {
       return new Response('not found', { status: 404 })
     }
+    // The URL shape is produced by `decode.contentOfMessage`: `satori:weixin/<selfId>/media/<messageId>/<index>`.
+    // `messageId` is percent-encoded there because ids may contain characters that break path splitting. Lookup is
+    // the bounded in-memory map filled when the message was decoded; a miss (evicted, or after a restart) is a 404
+    // rather than an attempt to fetch from the CDN without the reference we no longer have.
     const messageId = decodeURIComponent(parts[3] ?? '')
     const index = Number.parseInt(parts[4] ?? '', 10)
     const items = this.mediaCache.get(messageId)
@@ -380,6 +432,8 @@ export class WeixinBot extends Adapter {
     const video = item?.video_item
     const media = image?.media ?? voice?.media ?? file?.media ?? video?.media
     if (!media) throw new Error('weixin: media item carries no CDN reference')
+    // Inbound images put the key on `image_item.aeskey` as raw hex; voice/file/video carry `media.aes_key` as
+    // base64. Passing the hex form explicitly lets `downloadMedia` normalize both through `parseAesKey`.
     const aesKeyHex = image?.aeskey
     return downloadMedia({
       cdnBaseUrl: this.config.cdnBaseUrl,
@@ -412,7 +466,12 @@ export class WeixinBot extends Adapter {
     return { key: uploaded.key, expiresAt: uploaded.expiresAt }
   }
 
-  /** Upload scope of a resource: the receiving chat, because a media key is issued per recipient. */
+  /**
+   * Upload scope of a resource: the receiving chat, because a media key is issued per recipient.
+   *
+   * Returning the chat id (not the bot id or a global bucket) is what makes `getuploadurl`'s `to_user_id` and the
+   * backend's quota check match the conversation the media will be sent to.
+   */
   resourceScope(target) {
     return String(target.chat.id)
   }
@@ -442,8 +501,12 @@ export class WeixinBot extends Adapter {
     } catch (error) {
       throw this.classify(error)
     } finally {
+      // Clear the indicator whether the send succeeded or failed; a failed send leaves no reply coming, so a stuck
+      // "typing…" would be misleading.
       void this.stopTyping(to)
     }
+    // The token that was used for this successful reply stays the cache entry for the next one; persisting it after
+    // the send (not before) means a failed send does not advance the stored reply context.
     if (contextToken) {
       this.contextTokens.set(to, contextToken)
       this.persistSoon()
@@ -458,6 +521,12 @@ export class WeixinBot extends Adapter {
 
   /**
    * Classify one platform failure into the IM core taxonomy.
+   *
+   * Why `sessionExpired -> 'permission'`: an expired bot session is not retryable and needs a human to re-scan the
+   * QR code, which the IM core models as a non-retryable permission/incomplete issue rather than a transient failure
+   * (a `retryable` kind would make the host retry the send forever). Aborts report `published: 'unknown'` because no
+   * server answer was observed; other unknown throws report `'no'` only when they happened locally.
+   *
    * @param {unknown} error thrown value.
    * @returns {PlatformError}
    */

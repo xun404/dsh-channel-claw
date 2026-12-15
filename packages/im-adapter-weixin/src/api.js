@@ -10,6 +10,22 @@
  * `retryable`, `auth` and `published` fields let the adapter and the connector classify it without string matching.
  * A client-side long-poll timeout is normal control flow and resolves as an empty result.
  *
+ * Design notes (why the code looks like this):
+ * - **One transport, classified errors.** Everything goes through `POST`/`GET` helpers that wrap fetch, timeouts and
+ *   abort into one error type. Callers (loop, readiness, login) switch on fields instead of parsing messages, so a
+ *   backend text change cannot silently turn an auth failure into a retry loop. The fields mirror the IM core
+ *   `PlatformError` taxonomy (`kind`, `published`, `retryAfterMs`) so `bot.classify` is a mechanical mapping.
+ * - **`published` is about delivery of a mutating call.** `'no'` means the request certainly did not reach the
+ *   platform, `'unknown'` means no answer was seen. The core uses this to decide whether a failed send may be
+ *   retried without risking a duplicate message.
+ * - **Long-poll timeouts are not errors.** `getUpdates` runs for ~35 s; a client-side timeout or an abort because the
+ *   bot is stopping resolves normally (`{}` / `{ status: 'wait' }`), keeping normal control flow out of catch blocks.
+ * - **Lossless ids.** Weixin ids can exceed `Number.MAX_SAFE_INTEGER`; `parseWeixinJson` quotes the four id fields
+ *   before `JSON.parse` so a `message_id` round-trips byte-for-byte and can key sessions and media caches.
+ * - **Raw `ret` from `getconfig`/`sendtyping` is returned, not thrown.** Those endpoints answer `ret: -4
+ *   "GetTypingTicket rpc failed"` while the bot token is perfectly valid; the token check (readiness) and the
+ *   cosmetic typing call both need to distinguish that from an auth failure, which only the caller can do.
+ *
  * @module @dsh-channel/im-adapter-weixin/api
  */
 
@@ -53,7 +69,13 @@ export function buildClientVersion(version) {
 
 const ILINK_APP_CLIENT_VERSION = buildClientVersion(CHANNEL_VERSION)
 
-/** One random uint32 rendered as a decimal string, base64-encoded, for `X-WECHAT-UIN`. */
+/**
+ * One random uint32 rendered as a decimal string, base64-encoded, for `X-WECHAT-UIN`.
+ *
+ * Why random per request: the header is a client-instance marker, not an identity; rotating it per request matches
+ * the reference clients and avoids any accidental cross-process correlation. The backend does not validate it, so a
+ * cryptographic source is not required, but `randomBytes` costs nothing and avoids a predictable sequence.
+ */
 function randomWechatUin() {
   const value = randomBytes(4).readUInt32BE(0)
   return Buffer.from(String(value), 'utf8').toString('base64')
@@ -162,6 +184,9 @@ export function parseWeixinJson(raw) {
   if (!raw || !raw.trim()) {
     throw new WeixinApiError('Weixin API returned an empty response body')
   }
+  // Only the fields that are used as identifiers are quoted: ids appear as 16+ digit numbers and may exceed 2^53.
+  // Numbers that are genuinely numeric (timestamps, sizes, ret) stay numbers so callers can compare them directly.
+  // Quoting a superset would be safe for JSON.parse but would change `typeof` for fields callers expect as numbers.
   const lossless = raw.replace(
     /"(message_id|msg_id|svr_id|seq)"(\s*:\s*)(\d{16,})/g,
     (_match, key, colon, number) => `"${key}"${colon}"${number}"`,
@@ -203,6 +228,8 @@ async function readJson(response, label) {
         return undefined
       }
     })()
+    // HTTP-level failures are classified by status (429 rate limit, 5xx retryable, other 4xx invalid); the body's
+    // errcode is still surfaced so a session-expiry answer smuggled into an HTTP error stays detectable.
     const errcode = parsed?.errcode ?? parsed?.ret
     throw new WeixinApiError(`${label}: HTTP ${response.status}`, {
       kind: response.status === 429 ? 'rate-limit' : response.status >= 500 ? 'retryable' : 'invalid',
@@ -311,7 +338,12 @@ export function createWeixinApi(options = {}) {
     get baseUrl() {
       return baseUrl
     },
-    /** Adopt a host returned by the login flow. */
+    /**
+     * Adopt a host returned by the login flow (a redirect may move the bot to another API root).
+     *
+     * The base URL is mutable per client instance because the QR flow discovers the real host only after scanning;
+     * the platform then stores the adopted host in the bot's options so a restarted adapter talks to the right root.
+     */
     setBaseUrl(next) {
       if (typeof next === 'string' && next.trim()) baseUrl = next.trim()
     },
@@ -330,6 +362,8 @@ export function createWeixinApi(options = {}) {
         { get_updates_buf: syncBuf, base_info: buildBaseInfo() },
         { timeoutMs, signal, label: 'getUpdates' },
       )
+      // `-14` is the one business failure the loop must not retry: the token is dead, so the UI needs to show the
+      // re-login state. Everything else is returned as a normal business error and backs off.
       if (body?.errcode !== undefined && body.errcode !== 0) {
         const error = businessFailure('getUpdates', body, 'long poll failed')
         if (error.sessionExpired) throw new WeixinApiError('Weixin session expired; scan the QR code again', {
@@ -382,12 +416,18 @@ export function createWeixinApi(options = {}) {
       return body
     },
 
-    /** Bot configuration of one user (typing ticket). */
+    /**
+     * Bot configuration of one user (typing ticket).
+     *
+     * Intentionally returns the raw body without inspecting `ret`: `ret: -4 "GetTypingTicket rpc failed"` is a
+     * typing-ticket RPC failure with a valid token, which readiness must treat as "token accepted" and the typing
+     * helper as "no ticket". Only an auth `errcode` (or transport failure) throws.
+     */
     async getConfig({ ilinkUserId, contextToken, signal } = {}) {
       return post('ilink/bot/getconfig', { ilink_user_id: ilinkUserId, context_token: contextToken }, { signal, label: 'getConfig' })
     },
 
-    /** Typing indicator. */
+    /** Typing indicator. Returns the raw body: a missing ticket is cosmetic, never a bot failure. */
     async sendTyping({ ilinkUserId, typingTicket, status = 1, signal } = {}) {
       return post('ilink/bot/sendtyping', { ilink_user_id: ilinkUserId, typing_ticket: typingTicket, status }, { signal, label: 'sendTyping' })
     },
@@ -456,6 +496,8 @@ export function createWeixinApi(options = {}) {
         }
       } catch (error) {
         if (error instanceof WeixinApiError) throw error
+        // A status poll that outlives its 40 s window is the backend's normal "nothing yet" answer shape; the login
+        // loop simply polls again. Without this, an idle wait would be reported to the user as a network failure.
         if (isAbortError(error) && !signal?.aborted) return { status: 'wait' }
         throw classifyNetworkError(error)
       } finally {

@@ -5,6 +5,18 @@
  * The key reaches JSON in two encodings that both appear in the wild: `base64(raw 16 bytes)` for images and
  * `base64(hex string)` for files, voice and video; {@link parseAesKey} accepts both.
  *
+ * Design notes:
+ * - **ECB with PKCS#7** is the protocol's choice, not ours; the ciphertext size must be precomputed for
+ *   `getuploadurl` (`aesEcbPaddedSize`) because the backend reserves quota by `filesize` before the upload arrives.
+ * - **Upload asks first.** `getuploadurl` issues the target URL or `upload_param`, the bot encrypts locally, then
+ *   `POST`s the ciphertext to the CDN and reads `x-encrypted-param` back. A 4xx from the CDN is a definitive
+ *   rejection (bad key, quota) and is not retried; 5xx/network errors retry up to three times with a short pause.
+ * - **Download guards size twice** (declared Content-Length before reading, actual body after) because a malicious or
+ *   misconfigured CDN answer must not be buffered into memory without bound; the +64 slack allows for padding.
+ * - **The resolved upload key is JSON in one string** (`parseUploadKey`): the IM core treats a resolved resource key
+ *   as opaque (it is persisted in the outbox and passed back on restart), so all five facts the `item_list` needs
+ *   travel together instead of five parallel columns.
+ *
  * @module @dsh-channel/im-adapter-weixin/cdn
  */
 
@@ -23,7 +35,7 @@ export function decryptAesEcb(ciphertext, key) {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()])
 }
 
-/** Ciphertext size of a plaintext under PKCS#7 padding. */
+/** Ciphertext size of a plaintext under PKCS#7 padding (always at least one full pad block, hence `+1`). */
 export function aesEcbPaddedSize(plaintextSize) {
   return Math.ceil((plaintextSize + 1) / 16) * 16
 }
@@ -40,6 +52,12 @@ export function buildCdnUploadUrl({ cdnBaseUrl = DEFAULT_CDN_BASE_URL, uploadPar
 
 /**
  * Parse a `CDNMedia.aes_key` into the raw 16-byte key.
+ *
+ * Two encodings are accepted because the protocol uses both (see module header): base64 of the raw 16 bytes decodes
+ * to 16 bytes; base64 of the 32-character hex string decodes to 32 ASCII hex characters. The length check is the
+ * discriminator, and an unrecognized shape throws instead of guessing a key that would only fail later as garbage
+ * decryption.
+ *
  * @param {string} aesKeyBase64 the JSON field.
  * @returns {Buffer} the AES key.
  */
@@ -102,6 +120,8 @@ export async function uploadMedia({ api, cdnBaseUrl = DEFAULT_CDN_BASE_URL, byte
   const url = fullUrl || buildCdnUploadUrl({ cdnBaseUrl, uploadParam, filekey })
   const ciphertext = encryptAesEcb(plaintext, aeskey)
 
+  // Retry only transport/5xx failures: the ciphertext is already built, so repeating the POST is cheap and cannot
+  // corrupt anything (the same bytes and key go to the same target). A 4xx is thrown immediately below.
   let lastError
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     signal?.throwIfAborted()
@@ -160,6 +180,9 @@ export async function downloadMedia({ cdnBaseUrl = DEFAULT_CDN_BASE_URL, media, 
   const encrypted = Buffer.from(await response.arrayBuffer())
   if (encrypted.length > maxBytes + 64) throw new Error(`weixin: media exceeds ${maxBytes} bytes`)
   const mime = response.headers.get('content-type') ?? undefined
+  // Normalize the two key carriers into the base64 encoding `parseAesKey` understands: inbound images carry raw hex
+  // on `image_item.aeskey`, every other item carries `media.aes_key`. If neither is present the bytes are assumed
+  // unencrypted (the reference clients also tolerate plain downloads); decrypt failure propagates loudly.
   const keySource = aesKeyHex ? Buffer.from(aesKeyHex, 'hex').toString('base64') : media?.aes_key
   if (!keySource) return { bytes: encrypted, mime }
   return { bytes: decryptAesEcb(encrypted, parseAesKey(keySource)), mime }

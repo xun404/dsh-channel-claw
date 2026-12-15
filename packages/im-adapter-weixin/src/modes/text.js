@@ -11,6 +11,17 @@
  *   draft, which keeps each platform request to one `item_list` entry;
  * - `serialize` returns the request body shape `bot.sendPayload` turns into a `sendmessage` call.
  *
+ * Design notes:
+ * - **Media gets its own draft and its own request.** Weixin `sendmessage` carries an `item_list`, but the backend's
+ *   media handling is per-message; mixing an image and a caption into one request has no reliable rendering across
+ *   clients. Emitting one draft per media node and flushing surrounding text keeps every platform request to one
+ *   entry, at the cost of a few more messages — the same shape the reference client sends.
+ * - **The length bound is applied at serialize time, not before.** `assemble` keeps text runs and splits them at
+ *   `MAX_TEXT_CHARS` after collapsing blank lines, so the mode never asks the platform to truncate. `MAX_PARTS`
+ *   bounds total requests per publication so a pathological document cannot fan out into hundreds of messages.
+ * - **A missing upload throws.** `serialize` is the last point where a media placeholder still lacks its resolved
+ *   upload key; silently sending text without the attachment would drop the agent's intent, so this is a loud error.
+ *
  * @module @dsh-channel/im-adapter-weixin/modes/text
  */
 
@@ -25,6 +36,8 @@ const MAX_PARTS = 20
 
 /** One media element: becomes its own platform message. */
 export function mediaNode(el, ctx) {
+  // Element `type` is the IM core's platform-neutral name; the media kind and label add what the platform message
+  // wants to show. `ctx.resource(kind, src, meta)` creates the placeholder the core uploads before serialize runs.
   const kind = el.type === 'img' ? 'image' : el.type === 'audio' ? 'audio' : el.type === 'video' ? 'video' : 'file'
   const meta = {
     ...(el.attrs.name ? { name: el.attrs.name } : {}),
@@ -66,14 +79,19 @@ function assemble(nodes, _envelope, ctx) {
     if (typeof node === 'string') {
       run.push(node)
       runLength += node.length
+      // Flush early once a run crosses the bound: the next string nodes continue in a fresh draft, which keeps the
+      // output ASCII/UTF-16 safe at the split point (slicing is by code unit like the core's own limit accounting).
       if (runLength >= MAX_TEXT_CHARS) flush()
     } else if (isBlock(node)) {
       run.push('\n')
     } else if (isMedia(node)) {
+      // Flush pending text before the media so document order survives message splitting, then queue the media as
+      // its own draft.
       flush()
       drafts.push({ kind: 'media', tag: node.tag, mediaKind: node.mediaKind, ref: node.ref, label: node.label })
     } else {
-      // Unknown node: keep its text if it has one.
+      // Unknown node (a rich element the host rendered as an object): keep its label if it has one instead of
+      // dropping the attachment/mention entirely.
       const text = String(node?.label ?? '')
       if (text) run.push(text)
     }
@@ -92,6 +110,8 @@ function assemble(nodes, _envelope, ctx) {
 function serialize(msg, _ctx) {
   const draft = msg.draft
   if (draft.kind === 'text') return { kind: 'text', text: draft.text }
+  // The core uploads every resource placeholder before serialize; a missing key means the upload failed silently and
+  // sending only the label would misrepresent the message.
   const resolved = msg.resolved.get(draft.ref)
   if (!resolved) throw new Error('weixin text mode: media resource was not uploaded')
   return { kind: 'media', mediaKind: draft.mediaKind, tag: draft.tag, key: resolved.key, label: draft.label }
