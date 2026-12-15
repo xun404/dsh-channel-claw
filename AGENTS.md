@@ -9,10 +9,11 @@ Two **independent** DeepSeek Harness (DSH) bundles built on the official IM subs
 - **`@dsh-channel/dsh-weixin`** (`packages/dsh-weixin` + adapter/connector packages): the `weixin` platform of the
   official Bots page. It owns only the Weixin channel.
 - **`@dsh-channel/dsh-channel-claw`** (`packages/dsh-channel-claw`): **Claw tools**, a toolkit that works alongside
-  bots. Today it contains idle context compaction of hosted IM sessions, per-bot model reasoning effort, extended
-  chat commands with configurable permissions, and one-click clearing of bot dispatcher sessions; future bot tooling
-  and settings belong here as additional sections/rows. It is independent of any channel and works for every
-  connector platform (Feishu, Weixin, …).
+  bots. Today it contains role-based Agent presets (independent admin and normal-user sessions), idle context
+  compaction of hosted IM sessions, per-bot model reasoning effort, extended chat commands with configurable
+  permissions, and one-click clearing of bot dispatcher sessions; future bot tooling and settings belong here as
+  additional sections/rows. It is independent of any channel and works for every connector platform (Feishu,
+  Weixin, …).
 
 Do not couple the two bundles. Claw tools may use the IM host, live agents and command runtime, but Weixin must not
 depend on Claw tools and Claw tools must not import Weixin code.
@@ -26,7 +27,8 @@ git and never shipped; the delivered code must not import or depend on OpenClaw 
 packages/im-adapter-weixin/     iLink protocol adapter (long poll, send, CDN, decode, text mode, state)
 packages/im-connector-weixin/   weixin platform: provision/readiness/answer renderer + platform registration
 packages/dsh-weixin/            installable bundle (row im-connector-weixin, locale/icon/detail)
-packages/dsh-channel-claw/      installable bundle: Host plugin (index.js), config page (client.js), patch, docs
+packages/dsh-channel-claw/      installable bundle: Host plugin (index.js), role router (roles.js), identity (identity.js),
+                                commands, sessions, config page (client.js), patch (rows + two presets), docs
 tests/                          offline test suite (fake iLink, real Cordis mount, renderer, claw watcher)
 docs/                           PLAN.md, WEIXIN.md
 .dsh/skills/                    vendored official DSH skills (dsh-doc, dsh-upgrade-plugin); see below
@@ -74,13 +76,35 @@ and must not touch a live profile, credentials or the network.
   forbidden). `settings.configure({auto:false})` disables the generated settings page. Values persist through the
   profile's `cordis.patch.yml`. The row patch declares no `config` of its own so an override written by the settings
   engine contains only fields with real overrides. The page uses the full Plugins detail column (max 960px) with an
-  ARIA tablist (Reasoning effort / Bot sessions / Commands & permissions / Idle compaction): only the active panel
-  renders, drafts live in the component so tab switches keep edits, and each panel is one card with left-aligned
-  identity/description, a right-aligned control and a save/reset footer. Styling is one component-owned `<style>`
-  element with `.claw-*` classes plus Theme CSS variables (the bundle loader has no CSS pipeline); keep selectors
-  namespaced and the layout responsive (rows collapse and tabs wrap under 760px). Stable `data-claw-tab`,
-  `data-claw-panel`, `data-claw-bot`, `data-claw-session` and `data-claw-clear` attributes exist so UI checks target
-  an exact tab/bot/action instead of matching text.
+  ARIA tablist (Agent presets / Reasoning effort / Bot sessions / Commands & permissions / Idle compaction): only the
+  active panel renders, drafts live in the component so tab switches keep edits, and each panel is one card with
+  left-aligned identity/description, a right-aligned control and a save/reset footer. The Agent presets tab lists two
+  selects per bot (admin/user) from the optional `remote.agentPresets` roster with "Follow Bots page" (`''`) as the
+  first option and preset-id text inputs when the roster is unavailable; default-valued entries are omitted on save so
+  an all-default configuration leaves no override. Styling is one component-owned `<style>` element with `.claw-*`
+  classes plus Theme CSS variables (the bundle loader has no CSS pipeline); keep selectors namespaced and the layout
+  responsive (rows collapse and tabs wrap under 760px). Stable `data-claw-tab`, `data-claw-panel`, `data-claw-bot`,
+  `data-claw-session`, `data-claw-clear`, `data-claw-preset-role` and `data-claw-preset-bot` attributes exist so UI
+  checks target an exact tab/bot/control/session/action instead of matching text.
+- **Agent presets & role routing** (`dsh-channel-claw/roles.js`, `identity.js`): the bundle patch declares two ordinary
+  `@deepseek-ai/dsh-agent-preset` rows (`preset-claw-admin` / `preset-claw-user`, ids `claw-admin` / `claw-user`).
+  `claw-admin` mirrors the built-in `standard` capability set minus Web-profile management tools; `claw-user` mirrors
+  `chat` (safe chat/web/compaction). Role = `createClawIdentity`'s `isAdmin` (bot owner + `commandAdmins`), shared
+  with the command layer so permissions and presets never disagree. `botAdminPreset` / `botUserPreset` are volatile
+  maps keyed by source id: absent → the built-in default, `''` → follow the bot's native Bots-page preset, other value
+  → that preset. Messages are routed by the prepended role listener into `im:dispatcher:<source>:admin|user` hosts
+  owned by `claw-role` (not the native resettable `dispatcher` owner), with composition = bot dispatch
+  provider/model/cwd/restrict + the role preset. When the effective preset equals the native preset (or is missing/
+  broken from `agentPresets`), pass with `next()` so the native dispatcher/answer route handles it; otherwise claim
+  the message after `deliveredTo` idempotency and per-key serialization. The command listener must be registered
+  *after* the role listener so it runs first (Cordis unshifts prepends); for role-routed senders `/new`/`/clear`/
+  `/stop`/`/status`/passthrough commands execute only against that sender's role session in `commands.js`/`roles.js`.
+  Output selection: non-`none` dispatch output → non-`none` native record output (keeps Weixin `weixin-answer`) → Claw
+  fallback renderer `claw-role-answer` (same conservative final-text rules as the Weixin fallback). Role sessions get
+  dispatcher guidance from Claw's own `systemPrompt` section (order 82; native `im:dispatcher` is 81). `botEffort`
+  maps role keys back to the source id via `roleSessionInfo`, so effort applies to both role agents; idle compaction
+  covers every hosted session. Keep preset declarations, role defaults and docs in sync; a preset that cannot be
+  resolved must fall back to native rather than break a bot.
 - **Agent-scoped services**: preset compositions isolate `compaction` inside the agent context. A Host plugin cannot
   reach it; invoke the preset's `/compact` command through `ctx.commands.execute(agent, '/compact', [], signal)`
   (verified on a real hosted session). Keep this path if you add other idle maintenance.
@@ -99,19 +123,22 @@ and must not touch a live profile, credentials or the network.
   through `ctx.configEditor.edit` on this plugin's loader entry (the same profile patch the page writes; it does not
   nest inside an HMR transaction from a real request context). Never handle unknown commands — pass them to `next()`.
 - **Bot session clearing** (`dsh-channel-claw/sessions.js`): the page lists/clears sessions through an authenticated
-  same-origin `ctx.connection.fetch` route (`GET/POST /api/claw-tools/sessions`), not a generated Remote. Clear calls
-  the native `ctx.im.sessions.reset(key, 'claw-tools:clear-sessions', { expectedGeneration })` — the `/new` path —
-  only for dispatcher sessions of current `ctx.imConnector.list()` bots; unknown sources are 404 and arbitrary hosted
-  sessions are out of reach. The old session log stays in the session store; bot records, credentials and bindings
-  are untouched. Keep the route inside the connection auth fence and never add a GET side effect: list is GET, clear
-  is POST.
+  same-origin `ctx.connection.fetch` route (`GET/POST /api/claw-tools/sessions`), not a generated Remote. Each bot's
+  `sessions` array covers the native key plus `:admin`/`:user` role records; POST `{}` clears all, `{ sourceId }`
+  clears every session of one bot and `{ sourceId, role }` (`native`/`admin`/`user`) clears one. Clear calls the
+  native `ctx.im.sessions.reset(key, 'claw-tools:clear-sessions', { expectedGeneration })` — the `/new` path — only
+  for dispatcher sessions of current `ctx.imConnector.list()` bots; unknown sources are 404, invalid roles 400 and
+  arbitrary hosted sessions are out of reach. The old session log stays in the session store; bot records,
+  credentials and bindings are untouched. Keep the route inside the connection auth fence and never add a GET side
+  effect: list is GET, clear is POST.
 - **Bot reasoning effort** (`dsh-channel-claw`): the native Bots page and IM host never set an effort, so Claw tools
   hooks `agent/created` (serial, before the first request), the plugin mount, and `loader/volatile-update`; it reads
   the bot's dispatcher record from `ctx.im.sessions.of(sessionId)` (key `im:dispatcher:<source id>`), validates the
   level with `ctx.llm.resolveModelInfo(provider, model)` (callers own capability validation), and appends
-  `agent.model.select({ provider, model, reasoningEffort })`. `botEffort` is a volatile dict keyed by source id; the
-  client page lists bots through the optional `remote.imConnector` watch stream and levels through `remote.models`
-  catalog. Never clear a selection the plugin did not record itself, never override a manually switched route, and
+  `agent.model.select({ provider, model, reasoningEffort })`. `botEffort` is a volatile dict keyed by source id and
+  applies to native and `:admin`/`:user` role dispatcher sessions (`roleSessionInfo` maps the key back to the source);
+  the client page lists bots through the optional `remote.imConnector` watch stream and levels through
+  `remote.models` catalog. Never clear a selection the plugin did not record itself, never override a manually switched route, and
   keep every failure caught/logged: this hook runs during agent creation owned by the native host.
 
 ## Security rules (non-negotiable)

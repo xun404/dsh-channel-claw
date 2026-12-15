@@ -18,6 +18,7 @@
 3. 创建后点 **Check setup** 确认 token 有效（`ready`）。
 4. 在微信里给机器人发消息；Agent 通过 `im_reply` / `im_send` / `im_send_file` 回答。
 5. 聊天内可用 `/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/new`、`/clear`、`/stop`、`/compact`。其中 `/whoami`、`/effort`（设置/恢复）与增强版 `/help` 由 Claw tools 提供；特权命令权限、管理员名单与按命令覆盖在 **Plugins → Claw tools → 命令与权限** 配置（默认与原生一致为所有人可执行，机器人所有者自动视为管理员）。
+6. 角色 Agent 预设（Claw tools 默认启用）：管理员（所有者 + 管理员名单）进入 `claw-admin` 预设的独立会话，普通用户进入 `claw-user` 预设的独立会话；可在 **Plugins → Claw tools → Agent 预设** 为每个机器人分别改选其它预设或“跟随 Bots 页”。`/whoami` 会显示当前角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话。
 
 > 机器人只有在 Bots 页配置了回答 Agent（dispatcher）后才会回答；只收不答通常是这里没配。
 >
@@ -28,13 +29,13 @@
 - 每个机器人一条 `getupdates` 长轮询；断线指数退避重连，成功轮询后状态为 `online`。
 - 入站：文本、图片、文件、语音、视频、引用摘要；图片/文件可由 Agent 用 `im_read_image` / `im_read_file` 读取。
 - 出站：纯文本 + 每个媒体一条消息；微信不支持编辑已发消息，所以回答是完成态消息，不是流式。
-- **自动应答兜底**：Weixin 会话的 `output` 指向本插件的 `weixin-answer` renderer。Agent 正常调用 `im_reply`/`im_send` 时不会再重复发送；如果模型只在回复里写了答案、漏调发送工具，这一轮结束时 renderer 会把最终文本自动发到聊天，避免“没有回复”。
+- **自动应答兜底**：Weixin 会话的 `output` 指向本插件的 `weixin-answer` renderer。Agent 正常调用 `im_reply`/`im_send` 时不会再重复发送；如果模型只在回复里写了答案、漏调发送工具，这一轮结束时 renderer 会把最终文本自动发到聊天，避免“没有回复”。Claw tools 的角色会话会沿用既有原生会话的 `weixin-answer` 输出；若机器人从未建立原生会话，则使用 Claw 自带的最终回复兜底（`claw-role-answer`），同样避免漏回。
 - **断点恢复**：`get_updates_buf` 游标和每个会话的 `context_token` 持久化在 `$DSH_HOME/storages/weixin_channel.json`（`weixin_channel` 域），重启后从原游标继续，不会重放或漏消息；token 失效时会清空该状态。
 - **输入中提示**：收到消息后尽力发送微信 typing 状态，回答发出后取消；平台不支持 typing ticket 时静默跳过。
 - token 失效（`errcode -14`）时机器人停止，Bots 页可感知；用 **Replace secret** 重新扫码恢复。
 - 单进程独占 `$DSH_HOME`（官方 IM 限制）：不要同时运行两个 DSH 进程使用同一份数据。
 - 媒体使用 AES-128-ECB 加密上传/下载；单个媒体默认上限 10 MiB。
-- 空闲自动压缩、机器人思考强度、命令权限与“机器人会话一键清除”属于独立的 Claw tools Bundle（见 [packages/dsh-channel-claw/docs/DETAIL.md](../packages/dsh-channel-claw/docs/DETAIL.md)），飞书/微信托管会话都生效，微信通道本身不依赖它。会话清除可在 **Plugins → Claw tools → 机器人会话** 操作（等同聊天内 `/new`；保留历史日志，不改动机器人配置与登录状态）。
+- 角色 Agent 预设、空闲自动压缩、机器人思考强度、命令权限与“机器人会话一键清除”属于独立的 Claw tools Bundle（见 [packages/dsh-channel-claw/docs/DETAIL.md](../packages/dsh-channel-claw/docs/DETAIL.md)），飞书/微信托管会话都生效，微信通道本身不依赖它。会话清除可在 **Plugins → Claw tools → 机器人会话** 按默认 / 管理员 / 普通用户会话操作（等同聊天内 `/new`；保留历史日志，不改动机器人配置与登录状态）。
 
 ## 与参考项目（openclaw-weixin）的功能对照
 
@@ -51,7 +52,8 @@
 | 引用消息 | ✅ | 入站渲染引用摘要；出站不带引用（平台 sendmessage 无引用字段） |
 | 输入中提示 | ✅ | ✅（尽力而为） |
 | 多机器人/多账号 | ✅ | ✅（官方 connector 每 bot 一实例） |
-| 会话指令 | openclaw 自有 | ✅ `/stop` `/new` `/clear` `/status` `/compact` + Claw tools 扩展 `/whoami` `/effort` `/help`（权限可配） |
+| 会话指令 | openclaw 自有 | ✅ `/stop` `/new` `/clear` `/status` `/compact` + Claw tools 扩展 `/whoami` `/effort` `/help`（权限可配；角色会话内按发送者角色执行） |
+| 管理员 / 普通用户角色预设 | ❌ | ✅（Claw tools 内置 `claw-admin` / `claw-user` 预设，按发送者角色路由到独立会话） |
 | 空闲自动压缩上下文 | ❌ | ✅（Claw tools 新增；经真实微信会话的 `/compact` 路径验证） |
 
 ## 排障
