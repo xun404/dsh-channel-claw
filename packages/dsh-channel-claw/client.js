@@ -16,7 +16,19 @@
  * therefore keeps working when the Host's form moves to another client package. It also means the page cannot drift
  * from the form validation the Host performs on write.
  *
- * ## Why both settings are edited live
+ * ## Layout: one focused panel per tab, rows instead of a narrow stacked form
+ *
+ * The Plugins detail page offers a wide content column (about 960px in the shipped web shell), but the four settings
+ * groups are independent tasks. Stacking all four as narrow 640px cards made the page very long, left dead space on
+ * the right and stretched selects across the full width of the card. The page therefore uses the available width
+ * (`max-width: 960px`) and a tab bar: Reasoning effort, Bot sessions, Commands & permissions, Idle compaction. Only
+ * the selected group renders, keeping each task short; drafts live in the page component, so switching tabs keeps
+ * unsaved edits. Each group is one card whose rows align identity/description on the left and the control on the
+ * right; the action footer (save/reset/status) stays inside the card. Small screens collapse rows to a single column.
+ * The tab list is a real ARIA tablist (arrow/Home/End keys move between tabs) and uses `data-claw-tab` attributes so
+ * automated checks can address tabs/panels/controls deterministically.
+ *
+ * ## Why all settings are edited live
  *
  * The Host plugin declares `idleMs` and `minTokens` as volatile. A volatile write commits the new values into the
  * running plugin and emits `loader/volatile-update`; the plugin re-arms its timers, so saving here takes effect on the
@@ -25,17 +37,17 @@
  *
  * ## Bot model effort section
  *
- * The second section lists the bots from the official Bots page (via the `imConnector` Remote's `watch` stream) and
+ * The effort tab lists the bots from the official Bots page (via the `imConnector` Remote's `watch` stream) and
  * lets the user pick a reasoning effort for each bot's answering agent. Bot data is not part of this row's form, so
  * it is read through the optional `remote.imConnector` / `remote.models` child injection and cached in the page's
  * local state; the read-only model catalog supplies the exact levels the bot's provider/model advertises. The
  * selected levels are stored in this row's volatile `botEffort` map keyed by source id (`im-connector:bot-…`), and
  * the Host plugin applies them to the dispatcher agents without changing the native Bots page. When the Bots page or
- * model catalog is not mounted, the section explains why it cannot list bots and still allows clearing overrides.
+ * model catalog is not mounted, the tab explains why it cannot list bots and still allows clearing overrides.
  *
  * ## Commands & permissions section
  *
- * The third section edits the command policy consumed by the host's prepended `im/message` listener: the global
+ * The commands tab edits the command policy consumed by the host's prepended `im/message` listener: the global
  * access mode for privileged commands, the admin sender ids (one per line; `/whoami` exposes the id) and optional
  * per-command overrides for `/stop`, `/new`, `/clear`, `/compact` and `/effort <level>`. These fields are volatile
  * row configuration like the others, so saving reconfigures the running command gate without a remount. Admin
@@ -44,12 +56,14 @@
  *
  * ## Bot-sessions section
  *
- * The fourth section lists each connector bot's dispatcher session and offers a one-click clear (per bot and for all
+ * The sessions tab lists each connector bot's dispatcher session and offers a one-click clear (per bot and for all
  * bots). Listing and clearing go through the Host's authenticated same-origin connection route
  * `GET/POST /api/claw-tools/sessions` rather than a generated Remote: the row is plain ESM, and the browser already
  * holds an authenticated same-origin connection. The Host resets sessions with the native `im.sessions.reset`
- * (equivalent to `/new`); this page only confirms the result and reloads the list. When the route is absent (a
- * non-web composition) or the request fails, the section explains the failure instead of hiding the button.
+ * (equivalent to `/new`); this page only confirms the result and reloads the list. Clear buttons carry a
+ * `data-claw-clear="<sourceId>"` / `data-claw-clear="all"` attribute so the target is explicit in tests and tooling.
+ * When the route is absent (a non-web composition) or the request fails, the tab explains the failure instead of
+ * hiding the button.
  *
  * ## Units and drafts
  *
@@ -62,9 +76,12 @@
  * ## Styling and localisation
  *
  * Styles use the documented Theme CSS variables (`--dsw-alias-*`) so light/dark themes apply without a stylesheet
- * import; values are inline style objects because the module loader gives this bundle no CSS pipeline. Both
- * dictionaries are registered under the `channelClaw` locale namespace; `props.t` comes from the slot's `locale`
- * option and falls back to the built-in Chinese dictionary if a deployment runs without a locale service.
+ * import. They live in one component-local `<style>` element rendered with the page root, which gives hover,
+ * focus-visible, disabled and responsive rules the module loader's CSS-less bundle otherwise cannot express; the
+ * element is owned by React and disappears when the page unmounts. All selectors are scoped under `.claw-` class
+ * names so nothing leaks into other Plugins pages. Both dictionaries are registered under the `channelClaw` locale
+ * namespace; `props.t` comes from the slot's `locale` option and falls back to the built-in Chinese dictionary if a
+ * deployment runs without a locale service.
  */
 window.__ModuleLoader__.load({
   id: '@dsh-channel/dsh-channel-claw',
@@ -87,12 +104,19 @@ window.__ModuleLoader__.load({
     const zh = {
       summary: '静默 {minutes} 分钟后压缩 · 低于 {tokens} tokens 不压缩',
       summaryDefault: '静默 30 分钟后压缩 · 低于 8000 tokens 不压缩',
+      pageIntro: '所有保存均立即生效，无需重启插件。',
+      tabsLabel: 'Claw tools 设置分区',
+      tabEffort: '思考强度',
+      tabSessions: '机器人会话',
+      tabPermissions: '命令与权限',
+      tabCompaction: '空闲压缩',
       intro: '当 IM 机器人会话在一段时间内没有新消息时，自动在会话内执行 /compact 压缩历史，让下一次消息从更短、可缓存的上下文开始。只作用于 IM 托管会话（飞书 / 微信等机器人），不触碰普通 Web 会话。',
-      section: '压缩策略',
-      idleLabel: '静默窗口（分钟）',
+      idleLabel: '静默窗口',
       idleHint: '一条消息之后，多久没有任何新活动触发压缩。正在运行的对话不会被中断，会顺延一个窗口。',
-      tokensLabel: '最小上下文压力（tokens）',
+      tokensLabel: '最小上下文压力',
       tokensHint: '上下文小于该值时不做压缩，避免为很短的对话白做摘要。',
+      unitMinutes: '分钟',
+      unitTokens: 'tokens',
       overridden: '已覆盖',
       save: '保存',
       reset: '恢复默认',
@@ -106,8 +130,7 @@ window.__ModuleLoader__.load({
       unavailable: '当前 Host 未提供该插件的配置表单。',
       readonly: '当前配置为只读，无法从页面修改。',
       noForm: '该配置页缺少 Host 表单数据。',
-      restartHint: '不会重启插件',
-      effortSection: '机器人模型（思考强度）',
+      effortSection: '思考强度',
       effortIntro: '为每个机器人的回答 Agent 选择思考强度（如 Low / High / Max）。留空表示跟随模型默认（原生行为）。Host 会按该机器人 dispatcher 的模型路由校验；保存后对已打开的会话立即生效，并在每次会话创建或恢复时应用。',
       effortDefault: '跟随模型默认',
       effortNone: '该模型未声明思考强度，无法设置。',
@@ -122,7 +145,6 @@ window.__ModuleLoader__.load({
       effortError: '读取机器人与模型失败：{message}',
       effortRefresh: '刷新',
       effortNoBots: '还没有机器人；请先在 Bots 页创建。',
-      effortNoOverride: '当前没有覆盖项',
       permSection: '命令与权限',
       permIntro: '内建命令只响应已 @ 机器人的斜杠命令。只读命令（/help、/status、/whoami、/effort 查看）始终所有人可用；特权命令（/stop、/new、/clear、/compact、/effort 设置）按以下规则控制，不修改原生 IM 命令插件。',
       permAccessLabel: '特权命令权限',
@@ -149,7 +171,8 @@ window.__ModuleLoader__.load({
       sessionLoading: '正在读取机器人会话…',
       sessionLoadError: '读取机器人会话失败：{message}',
       sessionRefresh: '刷新会话状态',
-      sessionInfo: '会话：{id} · 绑定 {chats} 个聊天 · {status}',
+      sessionIdLabel: '会话',
+      sessionChats: '绑定 {chats} 个聊天',
       sessionNoSession: '暂无会话（机器人还没有收到过消息，或尚未配置回答 Agent）。',
       sessionStatusRunning: '运行中',
       sessionStatusIdle: '在线空闲',
@@ -166,12 +189,19 @@ window.__ModuleLoader__.load({
     const en = {
       summary: 'Compacts after {minutes} min idle · skips below {tokens} tokens',
       summaryDefault: 'Compacts after 30 min idle · skips below 8000 tokens',
+      pageIntro: 'All saves apply immediately, with no plugin restart.',
+      tabsLabel: 'Claw tools sections',
+      tabEffort: 'Reasoning effort',
+      tabSessions: 'Bot sessions',
+      tabPermissions: 'Commands & permissions',
+      tabCompaction: 'Idle compaction',
       intro: 'When an IM bot conversation sees no new message for a while, /compact runs inside the session so the next message starts from a shorter, cacheable context. Only hosted IM sessions (Feishu / Weixin bots) are touched; ordinary Web sessions are never compacted.',
-      section: 'Compaction policy',
-      idleLabel: 'Idle window (minutes)',
+      idleLabel: 'Idle window',
       idleHint: 'How long a conversation waits without any new activity before compaction. A running turn is never interrupted; the attempt is deferred by one window.',
-      tokensLabel: 'Minimum context pressure (tokens)',
+      tokensLabel: 'Minimum context pressure',
       tokensHint: 'Sessions below this pressure are left alone: summarising a tiny history costs more than it saves.',
+      unitMinutes: 'min',
+      unitTokens: 'tokens',
       overridden: 'Overridden',
       save: 'Save',
       reset: 'Reset to default',
@@ -185,8 +215,7 @@ window.__ModuleLoader__.load({
       unavailable: 'This Host does not serve a configuration form for the plugin.',
       readonly: 'Configuration is read-only on this Host.',
       noForm: 'This configuration page received no Host form.',
-      restartHint: 'no plugin restart',
-      effortSection: 'Bot model (reasoning effort)',
+      effortSection: 'Reasoning effort',
       effortIntro: 'Pick a thinking level (for example Low / High / Max) for each bot\'s answering agent. Leave it empty to follow the model default (native behaviour). The Host validates the level against the bot dispatcher\'s model route; a save applies to open sessions immediately and to every session creation or resume.',
       effortDefault: 'Model default',
       effortNone: 'This model advertises no reasoning levels.',
@@ -201,8 +230,7 @@ window.__ModuleLoader__.load({
       effortError: 'Reading bots and models failed: {message}',
       effortRefresh: 'Refresh',
       effortNoBots: 'No bots yet; create one on the Bots page first.',
-      effortNoOverride: 'No overrides',
-      permSection: 'Chat commands & permissions',
+      permSection: 'Commands & permissions',
       permIntro: 'Built-in commands only answer addressed slash commands. Read-only commands (/help, /status, /whoami, viewing /effort) stay open to everyone; privileged commands (/stop, /new, /clear, /compact, setting /effort) follow the rules below. The native IM commands plugin is not modified.',
       permAccessLabel: 'Privileged command access',
       permAccessAll: 'Everyone (native default)',
@@ -228,7 +256,8 @@ window.__ModuleLoader__.load({
       sessionLoading: 'Reading bot sessions…',
       sessionLoadError: 'Reading bot sessions failed: {message}',
       sessionRefresh: 'Refresh sessions',
-      sessionInfo: 'Session: {id} · {chats} chat(s) bound · {status}',
+      sessionIdLabel: 'Session',
+      sessionChats: '{chats} chat(s) bound',
       sessionNoSession: 'No session yet (the bot has not received a message, or has no answering agent configured).',
       sessionStatusRunning: 'running',
       sessionStatusIdle: 'online, idle',
@@ -431,41 +460,137 @@ window.__ModuleLoader__.load({
       return { status: 'ready', efforts: reasoning.efforts }
     }
 
-    // Theme tokens keep this readable in light and dark mode without importing the primitives package. `primary` and
-    // `secondary` are functions because a button's style depends on whether it is disabled.
-    const styles = {
-      root: { display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '640px', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', lineHeight: 1.6 },
-      intro: { margin: 0, color: 'var(--dsw-alias-label-secondary)' },
-      section: { display: 'flex', flexDirection: 'column', gap: '14px', padding: '16px', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '10px', background: 'var(--dsw-alias-bg-layer-1)' },
-      heading: { margin: 0, fontSize: '13px', fontWeight: 600 },
-      field: { display: 'flex', flexDirection: 'column', gap: '6px' },
-      labelRow: { display: 'flex', alignItems: 'center', gap: '8px' },
-      label: { fontWeight: 500 },
-      badge: { fontSize: '11px', padding: '1px 6px', borderRadius: '999px', border: '1px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)' },
-      input: { height: '32px', width: '180px', boxSizing: 'border-box', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', outline: 'none' },
-      select: { height: '32px', minWidth: '260px', maxWidth: '100%', padding: '0 8px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '13px' },
-      selectSmall: { height: '30px', minWidth: '150px', padding: '0 8px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '12px' },
-      textarea: { width: '100%', maxWidth: '440px', minHeight: '66px', boxSizing: 'border-box', padding: '8px 10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '12px', lineHeight: 1.5, resize: 'vertical', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
-      ruleList: { display: 'flex', flexDirection: 'column', gap: '8px' },
-      ruleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' },
-      botList: { display: 'flex', flexDirection: 'column' },
-      botRow: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 0', borderBottom: '1px solid var(--dsw-alias-border-l1)' },
-      meta: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
-      hint: { margin: 0, color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
-      error: { margin: 0, color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px' },
-      actions: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
-      primary: (disabled) => ({ height: '32px', padding: '0 14px', borderRadius: '8px', border: '1px solid transparent', background: disabled ? 'var(--dsw-alias-state-idle-primary)' : 'var(--dsw-alias-brand-primary)', color: 'var(--dsw-alias-bg-base)', fontSize: '13px', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.7 : 1 }),
-      secondary: (disabled) => ({ height: '32px', padding: '0 14px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.6 : 1 }),
-      danger: (disabled) => ({ height: '32px', padding: '0 14px', borderRadius: '8px', border: '1px solid var(--dsw-alias-state-error-primary)', background: 'transparent', color: 'var(--dsw-alias-state-error-primary)', fontSize: '13px', fontWeight: 500, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1 }),
-      ok: { color: 'var(--dsw-alias-state-success-primary)', fontSize: '12px' },
-      note: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
+    /**
+     * Component-local stylesheet for the page.
+     *
+     * Why a `<style>` element instead of inline style objects: the previous inline-only version could not express
+     * hover, focus-visible, disabled or responsive rules, so every control looked flat and rows could not reflow on
+     * narrow screens. A single `<style>` child of the root is owned by React (removed with the page) and is accepted
+     * by the bundle loader, which has no CSS pipeline. Every class is namespaced `.claw-*` so styles cannot leak into
+     * the Plugins shell or other plugin pages. Colours are Theme CSS variables only, so light/dark themes work
+     * unchanged.
+     */
+    const PAGE_CSS = `
+.claw-page { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 960px; min-width: 0; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 1.6; }
+.claw-topline { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.6; }
+.claw-status-dot { flex: 0 0 auto; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; background: var(--dsw-alias-state-success-primary); }
+.claw-notice { margin: 0; padding: 8px 12px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.claw-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.claw-tab { display: inline-flex; align-items: center; gap: 6px; appearance: none; margin: 0 0 -1px; padding: 9px 12px; border: none; border-bottom: 2px solid transparent; border-radius: 8px 8px 0 0; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: color .12s ease, background .12s ease, border-color .12s ease; }
+.claw-tab:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); }
+.claw-tab[aria-selected="true"] { color: var(--dsw-alias-label-primary); border-bottom-color: var(--dsw-alias-brand-primary); font-weight: 600; }
+.claw-tab:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+.claw-tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 500; line-height: 1; }
+.claw-panel { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--dsw-alias-border-l1); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
+.claw-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 18px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.claw-panel-desc { margin: 0; max-width: 760px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; line-height: 1.65; }
+.claw-rows { display: flex; flex-direction: column; min-width: 0; }
+.claw-row { display: flex; align-items: center; gap: 24px; min-width: 0; padding: 14px 18px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.claw-row:last-child { border-bottom: none; }
+.claw-row-main { display: flex; flex: 1 1 auto; flex-direction: column; gap: 4px; min-width: 0; }
+.claw-row-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.claw-row-label { color: var(--dsw-alias-label-primary); font-weight: 500; overflow-wrap: anywhere; }
+.claw-row-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.55; }
+.claw-row-control { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
+.claw-field-block { display: flex; flex-direction: column; gap: 7px; padding: 14px 18px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+.claw-field-block .claw-textarea { width: 100%; max-width: 720px; }
+.claw-empty { padding: 22px 18px; color: var(--dsw-alias-label-secondary); font-size: 12.5px; }
+.claw-empty--error { color: var(--dsw-alias-state-error-primary); }
+.claw-muted { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.claw-invalid { margin: 0; color: var(--dsw-alias-state-error-primary); font-size: 12px; }
+.claw-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.claw-badge--override { border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 35%, transparent); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); color: var(--dsw-alias-brand-primary); }
+.claw-route { min-width: 0; padding: 1px 6px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
+.claw-meta { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.claw-code { color: var(--dsw-alias-label-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; overflow-wrap: anywhere; }
+.claw-pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.claw-pill--ok { border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, transparent); color: var(--dsw-alias-state-success-primary); }
+.claw-pill--warn { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 35%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent); color: var(--dsw-alias-state-warn-primary); }
+.claw-input, .claw-select, .claw-textarea { box-sizing: border-box; font: inherit; font-size: 13px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; transition: border-color .12s ease, box-shadow .12s ease; }
+.claw-input { width: 150px; height: 34px; padding: 0 10px; }
+.claw-input--num { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
+.claw-input--effort { width: 230px; }
+.claw-select { min-width: 200px; max-width: 100%; height: 34px; padding: 0 8px; cursor: pointer; }
+.claw-select--sm { min-width: 150px; height: 32px; font-size: 12.5px; }
+.claw-select--wide { min-width: 0; width: 100%; }
+.claw-textarea { width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.55; }
+.claw-input:hover:not(:disabled), .claw-select:hover:not(:disabled), .claw-textarea:hover:not(:disabled) { border-color: var(--dsw-alias-label-secondary); }
+.claw-input:focus, .claw-select:focus, .claw-textarea:focus { outline: none; border-color: var(--dsw-alias-brand-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent); }
+.claw-input:disabled, .claw-select:disabled, .claw-textarea:disabled { opacity: .55; cursor: not-allowed; }
+.claw-input[aria-invalid="true"] { border-color: var(--dsw-alias-state-error-primary); }
+.claw-unit { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.claw-subhead { display: flex; flex-direction: column; gap: 2px; padding: 13px 18px 8px; border-top: 1px solid var(--dsw-alias-border-l1); }
+.claw-subtitle { color: var(--dsw-alias-label-primary); font-size: 12.5px; font-weight: 600; }
+.claw-rules { display: flex; flex-direction: column; padding: 0 18px; }
+.claw-rule-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 7px 0; border-bottom: 1px dashed var(--dsw-alias-border-l1); }
+.claw-rule-row:last-child { border-bottom: none; padding-bottom: 12px; }
+.claw-rule-label { color: var(--dsw-alias-label-primary); font-size: 12.5px; }
+.claw-panel-foot { display: flex; flex-direction: column; gap: 8px; padding: 13px 18px 14px; border-top: 1px solid var(--dsw-alias-border-l1); background: color-mix(in srgb, var(--dsw-alias-bg-base) 55%, transparent); }
+.claw-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.claw-status { font-size: 12px; line-height: 1.5; }
+.claw-status--ok { color: var(--dsw-alias-state-success-primary); }
+.claw-status--error { color: var(--dsw-alias-state-error-primary); }
+.claw-foot-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 1.55; }
+.claw-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 13px; box-sizing: border-box; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease, opacity .12s ease; }
+.claw-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.claw-btn:disabled { cursor: not-allowed; opacity: .5; }
+.claw-btn--primary { background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+.claw-btn--primary:hover:not(:disabled) { filter: brightness(1.06); }
+.claw-btn--secondary { background: var(--dsw-alias-bg-base); border-color: var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); }
+.claw-btn--secondary:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); }
+.claw-btn--ghost { color: var(--dsw-alias-label-secondary); }
+.claw-btn--ghost:hover:not(:disabled) { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.claw-btn--danger { background: transparent; border-color: var(--dsw-alias-state-error-primary); color: var(--dsw-alias-state-error-primary); }
+.claw-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
+.claw-btn--sm { height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12px; }
+@media (max-width: 760px) {
+  .claw-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .claw-row-control { flex: none; flex-wrap: wrap; }
+  .claw-input, .claw-input--num, .claw-input--effort, .claw-select { width: 100%; max-width: none; }
+  .claw-panel-head { flex-direction: column; gap: 10px; }
+}
+`
+
+    /** Tab keys in display order; each key maps to its tab label dictionary key. */
+    const TAB_ORDER = ['effort', 'sessions', 'permissions', 'compaction']
+    const TAB_LABELS = {
+      effort: 'tabEffort',
+      sessions: 'tabSessions',
+      permissions: 'tabPermissions',
+      compaction: 'tabCompaction',
+    }
+
+    return {
+      // `slots` renders the page; `locale` serves the `channelClaw` namespace through `props.t`. The Host form comes
+      // from the slot props, so the settings service is not a dependency of the page.
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }))
+        // Optional child: the bot list comes from the official Bots page's `imConnector` Remote and the model catalog
+        // from the model-selection Remote. Without them the page stays registered and the effort tab explains
+        // why it cannot list bots; the plugin never requires those UI packages to load.
+        ctx.inject(['remote', 'remote.imConnector', 'remote.models'], (scope) => {
+          pageServices.loadBots = () => readBots(scope.remote)
+          pageServices.loadCatalog = () => readCatalog(scope.remote)
+          scope.effect(() => () => {
+            pageServices.loadBots = undefined
+            pageServices.loadCatalog = undefined
+          }, 'dsh-channel-claw: bot readers')
+        })
+        ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+          name: 'plugins.row.config',
+          key: '@dsh-channel/dsh-channel-claw#dsh-channel-claw',
+          locale: NS,
+        }, ConfigPage)))
+      },
     }
 
     /**
      * The configuration page component, rendered for both `view: 'page'` and `view: 'summary'`.
      *
      * Hooks are called before any early return so the hook order stays stable across status transitions; the summary
-     * branch is an ordinary `if` after the hooks for that reason.
+     * branch is an ordinary `if` after the hooks for that reason. The selected tab is component state so switching
+     * groups keeps every draft; only the selected panel is rendered.
      */
     function ConfigPage(props) {
       const form = props.form
@@ -502,11 +627,14 @@ window.__ModuleLoader__.load({
       const [sessionStatus, setSessionStatus] = React.useState('idle')
       const [sessionMessage, setSessionMessage] = React.useState('')
       const [sessionsTick, setSessionsTick] = React.useState(0)
+      // Active tab: the effort tab is the most frequent task, so it opens first; switching never unmounts the page,
+      // so drafts and status lines survive tab changes.
+      const [tab, setTab] = React.useState('effort')
 
       // Re-sync the drafts whenever the Host accepts a new revision: under the page's serial write queue every
       // accepted write (this page's save/reset or another surface's edit) bumps the revision, so this is the single
       // source of truth. Depending on `revision` rather than the whole `state` object avoids clobbering typing on
-      // unrelated snapshot updates.
+      // unrelated snapshot updates. Other tabs' status lines are reset too, so a stale "Saved" does not linger.
       React.useEffect(() => {
         setDraft(syncFrom(state))
         setEffortDraft(effortDraftFrom(state))
@@ -550,7 +678,7 @@ window.__ModuleLoader__.load({
       }, [reloadTick])
 
       // Load the bot-session list from the authenticated Host route. The tick reloads it after a clear or a manual
-      // refresh; a previous result stays out of the way while loading (the list renders the loading line instead).
+      // refresh; the previous result is replaced on success, while a load failure shows the error line in the tab.
       React.useEffect(() => {
         let cancelled = false
         setSessionsState('loading')
@@ -583,13 +711,13 @@ window.__ModuleLoader__.load({
       // Degrade honestly: no Host form, still loading, or the Host does not serve this namespace. Each message says
       // which condition holds instead of rendering empty fields that would save defaults while looking editable.
       if (!state) {
-        return h('p', { style: styles.intro }, t('noForm'))
+        return h('p', { className: 'claw-page claw-topline' }, t('noForm'))
       }
       if (state.status === 'loading') {
-        return h('p', { style: styles.intro }, t('loading'))
+        return h('div', { className: 'claw-page' }, h('style', null, PAGE_CSS), h('p', { className: 'claw-topline' }, t('loading')))
       }
       if (state.status === 'unavailable') {
-        return h('p', { style: styles.intro }, t('unavailable'))
+        return h('div', { className: 'claw-page' }, h('style', null, PAGE_CSS), h('p', { className: 'claw-topline' }, t('unavailable')))
       }
 
       // Client-side validation mirrors the Host schema's bounds. It exists for immediate feedback; the Host still
@@ -737,11 +865,11 @@ window.__ModuleLoader__.load({
       }
 
       /** Render one per-command override row: label on the left, select on the right. */
-      const renderRuleRow = (name, label) => h('div', { style: styles.ruleRow, key: name },
-        h('label', { style: styles.label, htmlFor: `cc-rule-${name}` }, label),
+      const renderRuleRow = (name, label) => h('div', { className: 'claw-rule-row', key: name },
+        h('label', { className: 'claw-rule-label', htmlFor: `cc-rule-${name}` }, label),
         h('select', {
           id: `cc-rule-${name}`,
-          style: styles.selectSmall,
+          className: 'claw-select claw-select--sm',
           value: permDraft.rules[name] ?? '',
           disabled: permDisabled,
           onChange: (event) => {
@@ -759,6 +887,7 @@ window.__ModuleLoader__.load({
       )
 
       const sessionCsrf = sessionBusy !== ''
+      const activeSessionCount = botSessions.filter(bot => bot && bot.session !== null).length
 
       // Clear one bot's session or every listed bot's session. The Host resets dispatcher sessions with the native
       // IM reset; the page only reloads the list afterwards and reports how many were cleared (or that none existed).
@@ -781,36 +910,47 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** Render one bot's session row: identity, session details and its own one-click clear button. */
+      /** Render one bot's session row: identity and session details on the left, its clear button on the right. */
       const renderSessionRow = (bot) => {
         const session = bot && bot.session ? bot.session : null
         const sourceId = bot && typeof bot.sourceId === 'string' ? bot.sourceId : ''
         const label = bot.label || bot.botId || sourceId
-        const meta = [bot.platform, bot.botId].filter(Boolean).join(' · ')
+        const platform = bot && typeof bot.platform === 'string' ? bot.platform : ''
+        const botId = bot && typeof bot.botId === 'string' ? bot.botId : ''
         const statusText = session === null
           ? ''
           : session.status === 'running' ? t('sessionStatusRunning')
             : session.status === 'idle' ? t('sessionStatusIdle') : t('sessionStatusCold')
-        const info = session === null
-          ? t('sessionNoSession')
-          : t('sessionInfo', {
-              id: session.sessionId,
-              chats: Array.isArray(session.bindings) ? session.bindings.length : 0,
-              status: statusText,
-            })
+        const statusClass = session === null
+          ? ''
+          : session.status === 'running' ? ' claw-pill--warn'
+            : session.status === 'idle' ? ' claw-pill--ok' : ''
         const busyHere = sessionBusy === sourceId
-        return h('div', { style: styles.botRow, key: sourceId },
-          h('div', { style: styles.labelRow },
-            h('span', { style: styles.label }, label),
-            meta ? h('span', { style: styles.meta }, meta) : null,
-            session !== null && session.status === 'running' ? h('span', { style: styles.badge }, t('sessionStatusRunning')) : null,
+        return h('div', { className: 'claw-row', key: sourceId, 'data-claw-session': sourceId },
+          h('div', { className: 'claw-row-main' },
+            h('div', { className: 'claw-row-title' },
+              h('span', { className: 'claw-row-label' }, label),
+              platform ? h('span', { className: 'claw-badge' }, platform) : null,
+              botId ? h('span', { className: 'claw-meta' }, botId) : null,
+            ),
+            session === null
+              ? h('p', { className: 'claw-row-hint' }, t('sessionNoSession'))
+              : h('p', { className: 'claw-row-hint claw-session-meta' },
+                  h('span', { className: 'claw-meta' }, t('sessionIdLabel')),
+                  ' ',
+                  h('code', { className: 'claw-code' }, session.sessionId),
+                  h('span', { className: 'claw-meta' }, ' · '),
+                  h('span', { className: 'claw-meta' }, t('sessionChats', { chats: Array.isArray(session.bindings) ? session.bindings.length : 0 })),
+                  ' ',
+                  h('span', { className: `claw-pill${statusClass}` }, statusText),
+                ),
           ),
-          h('p', { style: session === null ? styles.hint : styles.meta }, info),
-          h('div', { style: styles.actions },
+          h('div', { className: 'claw-row-control' },
             h('button', {
               type: 'button',
-              style: styles.danger(sessionCsrf || session === null),
+              className: 'claw-btn claw-btn--danger claw-btn--sm',
               disabled: sessionCsrf || session === null,
+              'data-claw-clear': sourceId,
               onClick: () => { void clearSessions(sourceId) },
             }, busyHere ? t('sessionClearing') : t('sessionClearOne')),
           ),
@@ -818,7 +958,7 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Render one bot row: its label, platform/model route, override marker and the effort control.
+       * Render one bot row: label, platform/model route and override marker on the left, effort control on the right.
        *
        * The control is chosen from the catalog's metadata for that exact route: a select with the advertised levels
        * when available, a note when the model advertises none, and a free-text fallback when the catalog or route is
@@ -846,7 +986,7 @@ window.__ModuleLoader__.load({
         }
         let control
         if (!dispatch) {
-          control = h('p', { style: styles.hint }, t('effortNoDispatcher'))
+          control = h('span', { className: 'claw-muted' }, t('effortNoDispatcher'))
         } else {
           const choices = effortChoices(catalog, dispatch.provider, dispatch.model)
           if (choices.status === 'ready') {
@@ -854,17 +994,17 @@ window.__ModuleLoader__.load({
             if (value !== '' && !options.some(option => option.id === value)) options.push({ id: value, name: value })
             control = h('select', {
               id: controlId,
-              style: styles.select,
+              className: 'claw-select',
               value,
               disabled: effortDisabled,
               onChange: event => setValue(event.target.value),
             }, options.map(option => h('option', { key: option.id, value: option.id }, option.name)))
           } else if (choices.status === 'none') {
             control = value === ''
-              ? h('p', { style: styles.hint }, t('effortNone'))
+              ? h('span', { className: 'claw-muted' }, t('effortNone'))
               : h('select', {
                   id: controlId,
-                  style: styles.select,
+                  className: 'claw-select',
                   value,
                   disabled: effortDisabled,
                   onChange: event => setValue(event.target.value),
@@ -874,7 +1014,7 @@ window.__ModuleLoader__.load({
           } else {
             control = h('input', {
               id: controlId,
-              style: styles.input,
+              className: 'claw-input claw-input--effort',
               type: 'text',
               value,
               disabled: effortDisabled,
@@ -883,121 +1023,170 @@ window.__ModuleLoader__.load({
             })
           }
         }
-        return h('div', { style: styles.botRow, key: sourceId },
-          h('div', { style: styles.labelRow },
-            h('label', { htmlFor: dispatch ? controlId : undefined, style: styles.label }, bot.label || bot.id),
-            h('span', { style: styles.meta }, `${bot.platform}${dispatch ? ` · ${dispatch.provider}/${dispatch.model}` : ''}`),
-            over ? h('span', { style: styles.badge }, t('overridden')) : null,
+        return h('div', { className: 'claw-row', key: sourceId, 'data-claw-bot': sourceId },
+          h('div', { className: 'claw-row-main' },
+            h('div', { className: 'claw-row-title' },
+              h('label', { htmlFor: dispatch ? controlId : undefined, className: 'claw-row-label' }, bot.label || bot.id),
+              bot.platform ? h('span', { className: 'claw-badge' }, bot.platform) : null,
+              dispatch ? h('span', { className: 'claw-route' }, `${dispatch.provider}/${dispatch.model}`) : null,
+              over ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
+            ),
+            !dispatch ? h('p', { className: 'claw-row-hint' }, t('effortNoDispatcher')) : null,
           ),
-          control,
+          h('div', { className: 'claw-row-control' }, control),
         )
       }
 
       /**
-       * Render one labelled numeric field.
-       *
-       * `fieldName` is the Host field (`idleMs` / `minTokens`) because that is what `state.user` and the mutation
-       * paths use; `draftKey` is the local draft key (`minutes` / `minTokens`). Keeping the two apart is what lets
-       * the input show minutes while the Host field is `idleMs`.
+       * Render one compaction row: label, hint and override marker on the left, numeric input with its unit on the
+       * right. `fieldName` is the Host field (`idleMs` / `minTokens`) because that is what `state.user` and the
+       * mutation paths use; `draftKey` is the local draft key (`minutes` / `minTokens`). Keeping the two apart is what
+       * lets the input show minutes while the Host field is `idleMs`.
        */
-      const renderField = ({ fieldName, draftKey, label, hint, min, max, invalid, invalidText }) => {
+      const renderCompactionRow = ({ fieldName, draftKey, label, hint, unit, min, max, invalid, invalidText }) => {
         const over = overridden(state, fieldName)
-        return h('div', { style: styles.field, key: fieldName },
-          h('div', { style: styles.labelRow },
-            h('label', { style: styles.label, htmlFor: `cc-${fieldName}` }, label),
-            over ? h('span', { style: styles.badge }, t('overridden')) : null,
+        return h('div', { className: 'claw-row', key: fieldName },
+          h('div', { className: 'claw-row-main' },
+            h('div', { className: 'claw-row-title' },
+              h('label', { className: 'claw-row-label', htmlFor: `cc-${fieldName}` }, label),
+              over ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
+            ),
+            h('p', { className: 'claw-row-hint' }, hint),
+            invalid ? h('p', { className: 'claw-invalid', role: 'alert' }, invalidText) : null,
           ),
-          h('input', {
-            id: `cc-${fieldName}`,
-            style: styles.input,
-            type: 'number',
-            inputMode: 'numeric',
-            min,
-            max,
-            step: 1,
-            value: draft[draftKey],
-            disabled,
-            'aria-invalid': invalid ? 'true' : undefined,
-            onChange: (event) => {
-              const next = event.target.value
-              setDraft((current) => ({ ...current, [draftKey]: next }))
-              // Typing after a result clears the result line; otherwise a stale "Saved" would sit beside new edits.
-              if (status === 'saved' || status === 'refused' || status === 'failed') { setStatus('idle'); setMessage('') }
-            },
-          }),
-          invalid ? h('p', { style: styles.error }, invalidText) : null,
-          h('p', { style: styles.hint }, hint),
+          h('div', { className: 'claw-row-control' },
+            h('input', {
+              id: `cc-${fieldName}`,
+              className: 'claw-input claw-input--num',
+              type: 'number',
+              inputMode: 'numeric',
+              min,
+              max,
+              step: 1,
+              value: draft[draftKey],
+              disabled,
+              'aria-invalid': invalid ? 'true' : undefined,
+              onChange: (event) => {
+                const next = event.target.value
+                setDraft((current) => ({ ...current, [draftKey]: next }))
+                // Typing after a result clears the result line; otherwise a stale "Saved" would sit beside new edits.
+                if (status === 'saved' || status === 'refused' || status === 'failed') { setStatus('idle'); setMessage('') }
+              },
+            }),
+            h('span', { className: 'claw-unit' }, unit),
+          ),
         )
       }
 
-      return h('div', { style: styles.root },
-        h('p', { style: styles.intro }, t('intro')),
-        h('section', { style: styles.section, 'aria-label': t('section') },
-          h('h3', { style: styles.heading }, t('section')),
-          renderField({
-            fieldName: 'idleMs', draftKey: 'minutes', label: t('idleLabel'), hint: t('idleHint'),
-            min: 1, max: MAX_MINUTES, invalid: !minutesValid, invalidText: t('invalidMinutes', { max: MAX_MINUTES }),
-          }),
-          renderField({
-            fieldName: 'minTokens', draftKey: 'minTokens', label: t('tokensLabel'), hint: t('tokensHint'),
-            min: 0, invalid: !tokensValid, invalidText: t('invalidTokens'),
-          }),
-          h('div', { style: styles.actions },
-            h('button', { type: 'button', style: styles.primary(disabled || !valid), disabled: disabled || !valid, onClick: save }, busy ? t('saving') : t('save')),
-            h('button', { type: 'button', style: styles.secondary(disabled || !hasOverride), disabled: disabled || !hasOverride, onClick: reset }, t('reset')),
-            status === 'saved' ? h('span', { style: styles.ok, role: 'status' }, t('saved')) : null,
-            status === 'failed' || status === 'refused' ? h('span', { style: styles.error, role: 'alert' }, message) : null,
-          ),
+      /** Shared status line of one panel footer: saved on the left style, failure/refusal on the error style. */
+      const renderStatus = (statusValue, messageValue, savedText) => {
+        if (statusValue === 'saved') return h('span', { className: 'claw-status claw-status--ok', role: 'status' }, savedText)
+        if (statusValue === 'failed' || statusValue === 'refused') {
+          return h('span', { className: 'claw-status claw-status--error', role: 'alert' }, messageValue)
+        }
+        return null
+      }
+
+      const renderEffortPanel = () => h('div', {
+        className: 'claw-panel', role: 'tabpanel', id: 'claw-panel-effort',
+        'aria-labelledby': 'claw-tab-effort', 'data-claw-panel': 'effort',
+      },
+      h('div', { className: 'claw-panel-head' },
+        h('p', { className: 'claw-panel-desc' }, t('effortIntro')),
+        h('button', {
+          type: 'button',
+          className: 'claw-btn claw-btn--secondary claw-btn--sm',
+          disabled: botsState === 'loading',
+          onClick: () => setReloadTick(tick => tick + 1),
+        }, t('effortRefresh')),
+      ),
+      h('div', { className: 'claw-rows' },
+        botsState === 'loading'
+          ? h('div', { className: 'claw-empty' }, t('effortLoading'))
+          : botsState === 'unavailable'
+            ? h('div', { className: 'claw-empty' }, t('effortUnavailable'))
+            : botsState === 'error'
+              ? h('div', { className: 'claw-empty claw-empty--error', role: 'alert' }, t('effortError', { message: botsError }))
+              : bots.length === 0
+                ? h('div', { className: 'claw-empty' }, t('effortNoBots'))
+                : bots.map(renderEffortRow),
+      ),
+      h('div', { className: 'claw-panel-foot' },
+        h('div', { className: 'claw-actions' },
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--primary',
+            disabled: effortDisabled || botsState !== 'ready',
+            onClick: saveEffort,
+          }, effortBusy ? t('saving') : t('effortSave')),
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--secondary',
+            disabled: effortDisabled || !hasEffortOverride,
+            onClick: resetEffort,
+          }, t('effortReset')),
+          renderStatus(effortStatus, effortMessage, t('effortSaved')),
         ),
-        h('section', { style: styles.section, 'aria-label': t('effortSection') },
-          h('div', { style: styles.labelRow },
-            h('h3', { style: styles.heading }, t('effortSection')),
-            h('button', {
-              type: 'button',
-              style: styles.secondary(botsState === 'loading'),
-              disabled: botsState === 'loading',
-              onClick: () => setReloadTick(tick => tick + 1),
-            }, t('effortRefresh')),
-          ),
-          h('p', { style: styles.hint }, t('effortIntro')),
-          botsState === 'loading'
-            ? h('p', { style: styles.hint }, t('effortLoading'))
-            : botsState === 'unavailable'
-              ? h('p', { style: styles.hint }, t('effortUnavailable'))
-              : botsState === 'error'
-                ? h('p', { style: styles.error, role: 'alert' }, t('effortError', { message: botsError }))
-                : bots.length === 0
-                  ? h('p', { style: styles.hint }, t('effortNoBots'))
-                  : h('div', { style: styles.botList }, bots.map(renderEffortRow)),
-          h('div', { style: styles.actions },
-            h('button', {
-              type: 'button',
-              style: styles.primary(effortDisabled || botsState !== 'ready'),
-              disabled: effortDisabled || botsState !== 'ready',
-              onClick: saveEffort,
-            }, effortBusy ? t('saving') : t('effortSave')),
-            h('button', {
-              type: 'button',
-              style: styles.secondary(effortDisabled || !hasEffortOverride),
-              disabled: effortDisabled || !hasEffortOverride,
-              onClick: resetEffort,
-            }, t('effortReset')),
-            effortStatus === 'saved' ? h('span', { style: styles.ok, role: 'status' }, t('effortSaved')) : null,
-            effortStatus === 'failed' || effortStatus === 'refused' ? h('span', { style: styles.error, role: 'alert' }, effortMessage) : null,
-          ),
-          botsState === 'ready' ? h('p', { style: styles.hint }, t('effortHint')) : null,
+        botsState === 'ready' ? h('p', { className: 'claw-foot-hint' }, t('effortHint')) : null,
+      ),
+    )
+
+      const renderSessionPanel = () => h('div', {
+        className: 'claw-panel', role: 'tabpanel', id: 'claw-panel-sessions',
+        'aria-labelledby': 'claw-tab-sessions', 'data-claw-panel': 'sessions',
+      },
+      h('div', { className: 'claw-panel-head' },
+        h('p', { className: 'claw-panel-desc' }, t('sessionIntro')),
+        h('button', {
+          type: 'button',
+          className: 'claw-btn claw-btn--secondary claw-btn--sm',
+          disabled: sessionsState === 'loading' || sessionCsrf,
+          onClick: () => setSessionsTick(tick => tick + 1),
+        }, t('sessionRefresh')),
+      ),
+      h('div', { className: 'claw-rows' },
+        sessionsState === 'loading'
+          ? h('div', { className: 'claw-empty' }, t('sessionLoading'))
+          : sessionsState === 'error'
+            ? h('div', { className: 'claw-empty claw-empty--error', role: 'alert' }, t('sessionLoadError', { message: sessionsError }))
+            : botSessions.length === 0
+              ? h('div', { className: 'claw-empty' }, t('sessionNoBots'))
+              : botSessions.map(renderSessionRow),
+      ),
+      h('div', { className: 'claw-panel-foot' },
+        h('div', { className: 'claw-actions' },
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--danger',
+            disabled: sessionCsrf || sessionsState !== 'ready' || activeSessionCount === 0,
+            'data-claw-clear': 'all',
+            onClick: () => { void clearSessions(undefined) },
+          }, sessionBusy === 'all' ? t('sessionClearing') : t('sessionClearAll')),
+          renderStatus(sessionStatus, sessionMessage, sessionMessage),
         ),
-        h('section', { style: styles.section, 'aria-label': t('permSection') },
-          h('h3', { style: styles.heading }, t('permSection')),
-          h('p', { style: styles.hint }, t('permIntro')),
-          h('div', { style: styles.field },
-            h('div', { style: styles.labelRow },
-              h('label', { htmlFor: 'cc-commandAccess', style: styles.label }, t('permAccessLabel')),
-              overridden(state, 'commandAccess') ? h('span', { style: styles.badge }, t('overridden')) : null,
+        h('p', { className: 'claw-foot-hint' }, t('sessionHint')),
+      ),
+    )
+
+      const renderPermissionsPanel = () => h('div', {
+        className: 'claw-panel', role: 'tabpanel', id: 'claw-panel-permissions',
+        'aria-labelledby': 'claw-tab-permissions', 'data-claw-panel': 'permissions',
+      },
+      h('div', { className: 'claw-panel-head' },
+        h('p', { className: 'claw-panel-desc' }, t('permIntro')),
+      ),
+      h('div', { className: 'claw-rows' },
+        h('div', { className: 'claw-row' },
+          h('div', { className: 'claw-row-main' },
+            h('div', { className: 'claw-row-title' },
+              h('label', { htmlFor: 'cc-commandAccess', className: 'claw-row-label' }, t('permAccessLabel')),
+              overridden(state, 'commandAccess') ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
             ),
+          ),
+          h('div', { className: 'claw-row-control' },
             h('select', {
               id: 'cc-commandAccess',
-              style: styles.select,
+              className: 'claw-select',
               value: permDraft.access,
               disabled: permDisabled,
               onChange: (event) => {
@@ -1011,119 +1200,167 @@ window.__ModuleLoader__.load({
             h('option', { value: 'all' }, t('permAccessAll')),
             h('option', { value: 'admins' }, t('permAccessAdmins'))),
           ),
-          h('div', { style: styles.field },
-            h('div', { style: styles.labelRow },
-              h('label', { htmlFor: 'cc-commandAdmins', style: styles.label }, t('permAdminsLabel')),
-              overridden(state, 'commandAdmins') ? h('span', { style: styles.badge }, t('overridden')) : null,
-            ),
-            h('textarea', {
-              id: 'cc-commandAdmins',
-              style: styles.textarea,
-              rows: 3,
-              spellCheck: false,
-              value: permDraft.adminsText,
-              disabled: permDisabled,
-              placeholder: 'ou_xxx\nweixin:o9cq...\nbot-9fdf...|o9cq...',
-              onChange: (event) => {
-                setPermDraft((current) => ({ ...current, adminsText: event.target.value }))
-                if (permStatus === 'saved' || permStatus === 'refused' || permStatus === 'failed') {
-                  setPermStatus('idle')
-                  setPermMessage('')
-                }
-              },
-            }),
-            h('p', { style: styles.hint }, t('permAdminsHint')),
-          ),
-          h('div', { style: styles.field },
-            h('div', { style: styles.labelRow },
-              h('span', { style: styles.label }, t('permRulesLabel')),
-              overridden(state, 'commandRules') ? h('span', { style: styles.badge }, t('overridden')) : null,
-            ),
-            h('p', { style: styles.hint }, t('permRulesHint')),
-            h('div', { style: styles.ruleList },
-              renderRuleRow('stop', t('permCmdStop')),
-              renderRuleRow('new', t('permCmdNew')),
-              renderRuleRow('clear', t('permCmdClear')),
-              renderRuleRow('compact', t('permCmdCompact')),
-              renderRuleRow('effort', t('permCmdEffort')),
-            ),
-          ),
-          h('div', { style: styles.actions },
-            h('button', {
-              type: 'button',
-              style: styles.primary(permDisabled),
-              disabled: permDisabled,
-              onClick: savePermissions,
-            }, permBusy ? t('saving') : t('permSave')),
-            h('button', {
-              type: 'button',
-              style: styles.secondary(permDisabled || !hasPermOverride),
-              disabled: permDisabled || !hasPermOverride,
-              onClick: resetPermissions,
-            }, t('permReset')),
-            permStatus === 'saved' ? h('span', { style: styles.ok, role: 'status' }, t('permSaved')) : null,
-            permStatus === 'failed' || permStatus === 'refused' ? h('span', { style: styles.error, role: 'alert' }, permMessage) : null,
-          ),
-          h('p', { style: styles.hint }, t('permHint')),
         ),
-        h('section', { style: styles.section, 'aria-label': t('sessionSection') },
-          h('div', { style: styles.labelRow },
-            h('h3', { style: styles.heading }, t('sessionSection')),
-            h('button', {
-              type: 'button',
-              style: styles.secondary(sessionsState === 'loading' || sessionCsrf),
-              disabled: sessionsState === 'loading' || sessionCsrf,
-              onClick: () => setSessionsTick(tick => tick + 1),
-            }, t('sessionRefresh')),
+        h('div', { className: 'claw-field-block' },
+          h('div', { className: 'claw-row-title' },
+            h('label', { htmlFor: 'cc-commandAdmins', className: 'claw-row-label' }, t('permAdminsLabel')),
+            overridden(state, 'commandAdmins') ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
           ),
-          h('p', { style: styles.hint }, t('sessionIntro')),
-          sessionsState === 'loading'
-            ? h('p', { style: styles.hint }, t('sessionLoading'))
-            : sessionsState === 'error'
-              ? h('p', { style: styles.error, role: 'alert' }, t('sessionLoadError', { message: sessionsError }))
-              : botSessions.length === 0
-                ? h('p', { style: styles.hint }, t('sessionNoBots'))
-                : h('div', { style: styles.botList }, botSessions.map(renderSessionRow)),
-          h('div', { style: styles.actions },
-            h('button', {
-              type: 'button',
-              style: styles.danger(sessionCsrf || sessionsState !== 'ready' || !botSessions.some(bot => bot && bot.session !== null)),
-              disabled: sessionCsrf || sessionsState !== 'ready' || !botSessions.some(bot => bot && bot.session !== null),
-              onClick: () => { void clearSessions(undefined) },
-            }, sessionBusy === 'all' ? t('sessionClearing') : t('sessionClearAll')),
-            sessionStatus === 'saved' ? h('span', { style: styles.ok, role: 'status' }, sessionMessage) : null,
-            sessionStatus === 'failed' ? h('span', { style: styles.error, role: 'alert' }, sessionMessage) : null,
-          ),
-          h('p', { style: styles.hint }, t('sessionHint')),
+          h('p', { className: 'claw-row-hint' }, t('permAdminsHint')),
+          h('textarea', {
+            id: 'cc-commandAdmins',
+            className: 'claw-textarea',
+            rows: 3,
+            spellCheck: false,
+            value: permDraft.adminsText,
+            disabled: permDisabled,
+            placeholder: 'ou_xxx\nweixin:o9cq...\nbot-9fdf...|o9cq...',
+            onChange: (event) => {
+              setPermDraft((current) => ({ ...current, adminsText: event.target.value }))
+              if (permStatus === 'saved' || permStatus === 'refused' || permStatus === 'failed') {
+                setPermStatus('idle')
+                setPermMessage('')
+              }
+            },
+          }),
         ),
-        !writable ? h('p', { style: styles.note }, t('readonly')) : null,
-        h('p', { style: styles.note }, t('restartHint')),
-      )
-    }
+      ),
+      h('div', { className: 'claw-subhead' },
+        h('div', { className: 'claw-row-title' },
+          h('span', { className: 'claw-subtitle' }, t('permRulesLabel')),
+          overridden(state, 'commandRules') ? h('span', { className: 'claw-badge claw-badge--override' }, t('overridden')) : null,
+        ),
+        h('p', { className: 'claw-row-hint' }, t('permRulesHint')),
+      ),
+      h('div', { className: 'claw-rules' },
+        renderRuleRow('stop', t('permCmdStop')),
+        renderRuleRow('new', t('permCmdNew')),
+        renderRuleRow('clear', t('permCmdClear')),
+        renderRuleRow('compact', t('permCmdCompact')),
+        renderRuleRow('effort', t('permCmdEffort')),
+      ),
+      h('div', { className: 'claw-panel-foot' },
+        h('div', { className: 'claw-actions' },
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--primary',
+            disabled: permDisabled,
+            onClick: savePermissions,
+          }, permBusy ? t('saving') : t('permSave')),
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--secondary',
+            disabled: permDisabled || !hasPermOverride,
+            onClick: resetPermissions,
+          }, t('permReset')),
+          renderStatus(permStatus, permMessage, t('permSaved')),
+        ),
+        h('p', { className: 'claw-foot-hint' }, t('permHint')),
+      ),
+    )
 
-    return {
-      // `slots` renders the page; `locale` serves the `channelClaw` namespace through `props.t`. The Host form comes
-      // from the slot props, so the settings service is not a dependency of the page.
-      inject: ['slots', 'locale'],
-      apply(ctx) {
-        ctx.effect(() => ctx.locale.register(NS, { zh, en }))
-        // Optional child: the bot list comes from the official Bots page's `imConnector` Remote and the model catalog
-        // from the model-selection Remote. Without them the page stays registered and the effort section explains
-        // why it cannot list bots; the plugin never requires those UI packages to load.
-        ctx.inject(['remote', 'remote.imConnector', 'remote.models'], (scope) => {
-          pageServices.loadBots = () => readBots(scope.remote)
-          pageServices.loadCatalog = () => readCatalog(scope.remote)
-          scope.effect(() => () => {
-            pageServices.loadBots = undefined
-            pageServices.loadCatalog = undefined
-          }, 'dsh-channel-claw: bot readers')
-        })
-        ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
-          name: 'plugins.row.config',
-          key: '@dsh-channel/dsh-channel-claw#dsh-channel-claw',
-          locale: NS,
-        }, ConfigPage)))
+      const renderCompactionPanel = () => h('div', {
+        className: 'claw-panel', role: 'tabpanel', id: 'claw-panel-compaction',
+        'aria-labelledby': 'claw-tab-compaction', 'data-claw-panel': 'compaction',
       },
+      h('div', { className: 'claw-panel-head' },
+        h('p', { className: 'claw-panel-desc' }, t('intro')),
+      ),
+      h('div', { className: 'claw-rows' },
+        renderCompactionRow({
+          fieldName: 'idleMs', draftKey: 'minutes', label: t('idleLabel'), hint: t('idleHint'), unit: t('unitMinutes'),
+          min: 1, max: MAX_MINUTES, invalid: !minutesValid, invalidText: t('invalidMinutes', { max: MAX_MINUTES }),
+        }),
+        renderCompactionRow({
+          fieldName: 'minTokens', draftKey: 'minTokens', label: t('tokensLabel'), hint: t('tokensHint'), unit: t('unitTokens'),
+          min: 0, invalid: !tokensValid, invalidText: t('invalidTokens'),
+        }),
+      ),
+      h('div', { className: 'claw-panel-foot' },
+        h('div', { className: 'claw-actions' },
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--primary',
+            disabled: disabled || !valid,
+            onClick: save,
+          }, busy ? t('saving') : t('save')),
+          h('button', {
+            type: 'button',
+            className: 'claw-btn claw-btn--secondary',
+            disabled: disabled || !hasOverride,
+            onClick: reset,
+          }, t('reset')),
+          renderStatus(status, message, t('saved')),
+        ),
+      ),
+    )
+
+      const renderPanel = {
+        effort: renderEffortPanel,
+        sessions: renderSessionPanel,
+        permissions: renderPermissionsPanel,
+        compaction: renderCompactionPanel,
+      }[tab] ?? renderEffortPanel
+
+      // Roving tabindex keyboard model: Left/Right wrap around the tab order and Home/End jump to the ends; the
+      // newly selected tab receives focus after React commits it. Movement is relative to the tab that received the
+      // key (not the selected tab state), so a programmatically focused inactive tab still moves from its own
+      // position and the handler stays correct if focus and selection ever diverge.
+      const onTabKeyDown = (event) => {
+        const currentKey = event.currentTarget && typeof event.currentTarget.getAttribute === 'function'
+          ? event.currentTarget.getAttribute('data-claw-tab')
+          : null
+        const current = TAB_ORDER.includes(currentKey) ? currentKey : tab
+        let next
+        if (event.key === 'ArrowRight') next = TAB_ORDER[(TAB_ORDER.indexOf(current) + 1) % TAB_ORDER.length]
+        else if (event.key === 'ArrowLeft') next = TAB_ORDER[(TAB_ORDER.indexOf(current) + TAB_ORDER.length - 1) % TAB_ORDER.length]
+        else if (event.key === 'Home') next = TAB_ORDER[0]
+        else if (event.key === 'End') next = TAB_ORDER[TAB_ORDER.length - 1]
+        else return
+        event.preventDefault()
+        if (next === tab) return
+        setTab(next)
+        // Focus once the tab button carries the new state; requestAnimationFrame runs after the commit.
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            const node = typeof document !== 'undefined' ? document.getElementById(`claw-tab-${next}`) : null
+            if (node && typeof node.focus === 'function') node.focus()
+          })
+        }
+      }
+
+      const renderTab = (key) => {
+        const active = tab === key
+        // Only the sessions tab carries a count (number of bots with an active dispatcher session); an override
+        // count on the effort tab would read like "two bots" and the rows already show override badges.
+        const count = key === 'sessions' && sessionsState === 'ready' && activeSessionCount > 0 ? activeSessionCount : null
+        return h('button', {
+          key,
+          type: 'button',
+          role: 'tab',
+          id: `claw-tab-${key}`,
+          className: 'claw-tab',
+          'aria-selected': active ? 'true' : 'false',
+          'aria-controls': `claw-panel-${key}`,
+          tabIndex: active ? 0 : -1,
+          'data-claw-tab': key,
+          onClick: () => setTab(key),
+          onKeyDown: onTabKeyDown,
+        },
+        t(TAB_LABELS[key]),
+        count !== null ? h('span', { className: 'claw-tab-count', 'aria-hidden': 'true' }, String(count)) : null)
+      }
+
+      return h('div', { className: 'claw-page' },
+        h('style', null, PAGE_CSS),
+        h('p', { className: 'claw-topline' },
+          h('span', { className: 'claw-status-dot', 'aria-hidden': 'true' }),
+          t('pageIntro')),
+        !writable ? h('p', { className: 'claw-notice' }, t('readonly')) : null,
+        h('div', { className: 'claw-tabs', role: 'tablist', 'aria-label': t('tabsLabel') },
+          TAB_ORDER.map(renderTab)),
+        renderPanel(),
+      )
     }
   },
 })
