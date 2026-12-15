@@ -58,8 +58,8 @@ history, bindings and preset.
   preset or **Follow Bots page** (`''`). A missing/broken configured preset falls back to the role's built-in preset;
   if that is unusable too, admins fall back to the bot's native routing while normal users fail closed with an
   explanatory reply (never into a possibly admin-capable native preset).
-- `/whoami` shows role, active preset and fallback state. Role-scoped `/new`, `/clear`, `/status`, `/compact`
-  (home chat required) and `/stop` (any bound chat) act only on the sender's own role session.
+- `/whoami` shows role, active preset and fallback state. Role-scoped `/new`, `/clear`, `/status`, `/context`,
+  `/compact` (home chat required) and `/stop` (any bound chat) act only on the sender's own role session.
 - Role sessions get their own dispatcher system prompt and reuse the bot's existing output renderer when present;
   otherwise Claw's fallback renderer answers the turn.
 - The admin list also selects who gets the `claw-admin` preset. Only add people you trust with shell/file tools.
@@ -76,7 +76,7 @@ a manually chosen model/effort is not cleared unless Claw applied it.
 The native IM commands plugin still owns `/stop`, `/clear`, `/new`, `/status`, `/help` and passthrough commands such
 as `/compact`. Claw prepends an additive listener that:
 
-- answers `/whoami`, `/effort [level|default]` and an extended `/help`;
+- answers `/whoami`, `/context`, `/effort [level|default]` and an extended `/help`;
 - gates privileged commands (`/stop`, `/clear`, `/new`, configured passthrough names such as `/compact`, and
   `/effort <level>`) via the configurable access rules. Read-only commands stay open to everyone; the bot owner is
   always an admin;
@@ -85,6 +85,14 @@ as `/compact`. Claw prepends an additive listener that:
 Unknown slash commands are never swallowed by the command layer: they go to the sender's role session as model input
 (native-following senders keep the native path). `/effort <level>` validates against the model catalog and writes the
 `botEffort` override through the same profile patch as the configuration page.
+
+`/context` is read-only and always available. In an IM chat it reports the sender's session (role session when routed,
+otherwise the bot's native session; mirroring `/status` home-chat scoping): session id, role/preset, model, context
+window usage and remaining tokens, message-node count/tokens, and — for hosted bots — the idle compaction's compactable
+history and threshold. The same command is also registered as a global agent command, so Web/Desktop sessions can run
+`/context` for their own window usage (without the IM-only idle line). It depends on the optional `tokenMeter`; a
+missing meter, an unrecorded context window, or a session with no provider usage is reported explicitly (with
+`（估算）` when the value comes from the heuristic estimate rather than provider usage).
 
 ### Bot sessions
 
@@ -124,6 +132,10 @@ row defaults apply again.
   failure; DSH's `/compact` result text is generic, the real cause is in the session log's `compaction/end.error`.
 - Compaction requires the agent to be live and idle; a cold session waits until a message reopens it. A preset
   without `/compact` is skipped and logged.
+- `/context` is a measurement, not a live tokenizer: the context window comes from the last provider request context;
+  before the first request it is unknown, and provider anchors can lag behind edits until the next measurement or
+  request. A completely cold session that is neither live nor readable from the session store reports that it is not
+  open yet; `/context` never wakes an agent just to read metrics.
 - Effort applies to dispatcher agents (native and role), validated against the live model catalog.
 - Role command receipts and the follow-native resume marker are process-local; after a restart a redelivered command
   could re-run once and a pre-switch role context may resume. `/new` from the home chat or clearing the role session

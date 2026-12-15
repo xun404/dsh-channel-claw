@@ -3,7 +3,7 @@
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的 IM 通道与机器人工具集：
 
 - **微信通道**：`weixin` 平台组件，让机器人出现在官方 **Bots** 页（扫码登录、收发文本/图片/文件、会话托管、自动应答兜底）。
-- **Claw tools**：与机器人协作的工具集，当前提供**管理员 / 普通用户两套 Agent 预设与角色路由**（内置 `claw-admin` 与 `claw-user`，按发送者身份进入各自独立的会话与上下文）、**飞书 / 微信会话的侧栏标题**（按机器人 + 角色 + 最新发送者 uid 命名，避免侧栏显示「未命名」，手动改名不覆盖）、**空闲自动压缩上下文**（静默窗口后自动 `/compact`；只在真实会话活动后计时，可压缩历史不足时跳过）、**按机器人设置模型思考强度**（Low / High / Max）、**内建聊天命令扩展与权限配置**（`/help`、`/whoami`、`/effort`，特权命令可限制为管理员）以及**机器人会话一键清除**（按会话 / 机器人 / 全部清除 dispatcher 会话，等同 `/new`），原生 Bots 页与 IM 命令插件零改动，带独立配置页；后续在此扩展更多机器人配置与工具。
+- **Claw tools**：与机器人协作的工具集，当前提供**管理员 / 普通用户两套 Agent 预设与角色路由**（内置 `claw-admin` 与 `claw-user`，按发送者身份进入各自独立的会话与上下文）、**飞书 / 微信会话的侧栏标题**（按机器人 + 角色 + 最新发送者 uid 命名，避免侧栏显示「未命名」，手动改名不覆盖）、**空闲自动压缩上下文**（静默窗口后自动 `/compact`；只在真实会话活动后计时，可压缩历史不足时跳过）、**按机器人设置模型思考强度**（Low / High / Max）、**内建聊天命令扩展与权限配置**（`/help`、`/whoami`、`/context`、`/effort`，特权命令可限制为管理员）以及**机器人会话一键清除**（按会话 / 机器人 / 全部清除 dispatcher 会话，等同 `/new`），原生 Bots 页与 IM 命令插件零改动，带独立配置页；后续在此扩展更多机器人配置与工具。
 
 飞书通道由官方 `@deepseek-ai/dsh-im-bundle` 提供，本仓库不重复实现。所有代码只依赖 DSH 官方服务，不依赖 OpenClaw。
 
@@ -38,13 +38,13 @@ dsh plugin --profile web add /path/to/dsh-channel/packages/dsh-channel-claw
 
 侧栏会话标题：Claw tools 会为每个 IM 机器人会话补上可读标题并带上最新发送者 uid（如 `羊副市长-feishu · ou_fake_user`、`羊副市长-Wechat · o9cq_fake_user@im.wechat`、`管理员 · o9cq_fake_user@im.wechat · 羊副市长-Wechat`；角色会话把角色与 uid 放在前面，让窄侧栏也能看到 uid，完整标题在悬停卡片中显示）。同一角色会话有新的用户发言时 uid 会刷新；手动改名（`user` 标题）与自动标题（`provider`）不会被覆盖；旧的飞书/微信会话日志也会在启动后自动补齐。
 
-聊天内可用命令：`/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员；**管理员名单同时决定谁能使用 `claw-admin` 预设**，只添加可信任的人）。启用角色预设后，`/whoami` 显示你的角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（管理员与普通用户互不影响；`/new`、`/status`、`/compact` 需在该角色会话的主聊天，`/stop` 任意已绑定聊天均可）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 [docs/DETAIL.md](packages/dsh-channel-claw/docs/DETAIL.md)。
+聊天内可用命令：`/help`、`/status`、`/context`、`/whoami`、`/effort [级别|default]`、`/stop`、`/new`、`/clear`、`/compact`。`/context` 只读显示当前会话的上下文窗口用量、消息节点与空闲压缩的可压缩历史（Web / 桌面会话也可用全局 `/context`）。只读命令始终所有人可用；`/stop`、`/new`、`/clear`、`/compact` 与 `/effort <级别>` 可由管理员权限控制（默认与原生一致为所有人，机器人所有者自动视为管理员；**管理员名单同时决定谁能使用 `claw-admin` 预设**，只添加可信任的人）。启用角色预设后，`/whoami` 显示你的角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/context`、`/compact` 只作用于发送者自己的角色会话（管理员与普通用户互不影响；`/new`、`/status`、`/context`、`/compact` 需在该角色会话的主聊天，`/stop` 任意已绑定聊天均可）。详见 [docs/WEIXIN.md](docs/WEIXIN.md) 与 Claw tools 的 [docs/DETAIL.md](packages/dsh-channel-claw/docs/DETAIL.md)。
 
 ## 开发与检查
 
 ```sh
 pnpm install
-pnpm test            # 86 个离线用例（假 iLink 后端 + 真实 Cordis 挂载）
+pnpm test            # 90 个离线用例（假 iLink 后端 + 真实 Cordis 挂载）
 pnpm check           # 密钥扫描 + 无 OpenClaw 审计 + 测试
 pnpm hooks:install   # 启用 .githooks/pre-commit 密钥扫描
 ```

@@ -25,8 +25,9 @@ packages/im-adapter-weixin/     iLink protocol adapter (long poll, send, CDN, de
 packages/im-connector-weixin/   weixin platform: provision/readiness/answer renderer + platform registration
 packages/dsh-weixin/            installable bundle (row im-connector-weixin, locale/icon, docs/DETAIL.md)
 packages/dsh-channel-claw/      installable bundle: Host plugin (index.js), role router (roles.js), identity
-                                (identity.js), titles (titles.js), commands, sessions, config page (client.js),
-                                patch (rows + two presets), locale/icon, docs/DETAIL.md
+                                (identity.js), titles (titles.js), context measurement / `/context` (context.js),
+                                commands, sessions, config page (client.js), patch (rows + two presets), locale/icon,
+                                docs/DETAIL.md
 tests/                          offline suite (fake iLink, real Cordis mount, renderer, claw host/router/titles)
 docs/WEIXIN.md                  Weixin channel guide (setup, behaviour, limits)
 scripts/                        check-secrets, audit-no-openclaw, sync-dsh-skills, install-hooks
@@ -94,7 +95,7 @@ not touch a live profile, credentials or the network.
   concurrently, so `index.js` watches `internal/status` and re-prepends both Claw listeners whenever a
   `session-commands` fiber becomes active — keep that hook. The role router claims every addressed message the command
   layer declined, including unknown slash commands (never leak them into the native preset). For role-routed senders
-  `/new`, `/clear`, `/status`, passthrough commands and `/compact` require the role session's home chat; `/stop` works
+  `/new`, `/clear`, `/status`, `/context`, passthrough commands and `/compact` require the role session's home chat; `/stop` works
   from any bound chat; a native-following sender on a bot with role records is scoped to the native session key and
   mirrors the native `allow`/`admins` gate. Role command outcomes use a bounded in-process receipt map (redelivery
   replay; `/new`/`/clear` also carry the durable native reset operation id). Output selection: explicit non-`none`
@@ -119,6 +120,15 @@ not touch a live profile, credentials or the network.
   `im_sessions` record was reset: read the first `<im-chat source>`, map it to a current bot, and title as that bot's
   native conversation; skip blank logs, logs without an envelope and deleted bots. Failures are logged and never fail
   agent creation/routing; without `sessionTitle`/`sessionController` a cold session is titled when next opened.
+- **Context command & measurement** (`context.js`): pure helpers shared by the idle watcher and `/context`,
+  independent of the IM host and role router. `compactableHistoryTokens` sums `tokenMeter.measure(session).nodes`
+  excluding a leading `system/message` and the last retained node; `contextMeasurement` prefers `measure().totalTokens`, falls back to
+  `contextPressure().pressureTokens`, and reports window/surface/node metrics with explicit `estimated`/unknown states.
+  IM `/context` is a read-only Claw command in `commands.js` (role-aware target, `/status`-equivalent home scoping,
+  never wakes a cold agent; reads the optional sessions store instead) and is listed in `/help` and
+  `READ_ONLY_COMMANDS`; index.js also registers a global agent command named `context` for Web/Desktop sessions
+  (no IM-only idle line). Keep both outputs on `formatContextReport`, and keep `context.js` free of `im`/`roles`
+  coupling so tests can exercise it directly.
 - **Idle compaction**: preset compositions isolate `compaction` in the agent context; invoke the preset's `/compact`
   command through `ctx.commands.execute(agent, '/compact', [], signal)` (verified live) — keep that path for other idle
   maintenance. Only real activity re-arms the timer (`user/message` with a source other than `compact-checkpoint` /
@@ -136,10 +146,10 @@ not touch a live profile, credentials or the network.
   timer). Keep both sides consistent. Claw's command listener is prepended, so commands are answered before the
   answer router and never reach the dispatcher as model input.
 - **Chat commands & permissions** (`commands.js`): registers a **prepended** `im/message` listener after the native
-  one so it runs first; answers `/whoami`, `/effort [level|default]` and extended `/help`; gates privileged commands
+  one so it runs first; answers `/whoami`, `/context`, `/effort [level|default]` and extended `/help`; gates privileged commands
   (`/stop`, `/clear`, `/new`, configured passthrough names read read-only from the native row, `/effort <level>`) via
   volatile `commandAccess`/`commandAdmins`/`commandRules`; forwards allowed native commands with `next()` so native
-  execution and durable receipts stay. Read-only commands (`/help`, `/status`, `/whoami`, bare `/effort`) are always
+  execution and durable receipts stay. Read-only commands (`/help`, `/status`, `/whoami`, `/context`, bare `/effort`) are always
   allowed; the bot's recorded owner counts as an admin. `commands.js` never handles unknown commands — pass them to
   `next()`, after which the role router routes them to the sender's role session (or native path for native-following
   senders). `/effort <level>` validates with `ctx.llm.resolveModelInfo` and persists `botEffort` through

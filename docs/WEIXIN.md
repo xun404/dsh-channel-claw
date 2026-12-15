@@ -17,8 +17,8 @@
 2. 连接方式选 **Scan QR code**：页面显示微信登录二维码，手机微信扫码并在手机上确认。也可选 **Use existing credentials**，填入已有的 `ilink_bot_id`（App ID）与 bot token（Secret）。
 3. 创建后点 **Check setup** 确认 token 有效（`ready`）。
 4. 在微信里给机器人发消息；Agent 通过 `im_reply` / `im_send` / `im_send_file` 回答。
-5. 聊天内可用 `/help`、`/status`、`/whoami`、`/effort [级别|default]`、`/new`、`/clear`、`/stop`、`/compact`。其中 `/whoami`、`/effort`（设置/恢复）与增强版 `/help` 由 Claw tools 提供；特权命令权限、管理员名单与按命令覆盖在 **Plugins → Claw tools → 命令与权限** 配置（默认与原生一致为所有人可执行，机器人所有者自动视为管理员）。
-6. 角色 Agent 预设（Claw tools 默认启用）：管理员（所有者 + 管理员名单）进入 `claw-admin` 预设的独立会话，普通用户进入 `claw-user` 预设的独立会话；可在 **Plugins → Claw tools → Agent 预设** 为每个机器人分别改选其它预设或“跟随 Bots 页”。`/whoami` 会显示当前角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/compact` 只作用于发送者自己的角色会话（`/new`、`/status`、`/compact` 需在主聊天，`/stop` 任意已绑定聊天均可）。管理员名单同时决定谁获得 `claw-admin`（shell/文件/子代理）工具，请只添加可信任的人。
+5. 聊天内可用 `/help`、`/status`、`/context`、`/whoami`、`/effort [级别|default]`、`/new`、`/clear`、`/stop`、`/compact`。其中 `/whoami`、`/context`、`/effort`（设置/恢复）与增强版 `/help` 由 Claw tools 提供；`/context` 只读显示当前会话的上下文窗口用量、消息节点与空闲压缩的可压缩历史；特权命令权限、管理员名单与按命令覆盖在 **Plugins → Claw tools → 命令与权限** 配置（默认与原生一致为所有人可执行，机器人所有者自动视为管理员）。
+6. 角色 Agent 预设（Claw tools 默认启用）：管理员（所有者 + 管理员名单）进入 `claw-admin` 预设的独立会话，普通用户进入 `claw-user` 预设的独立会话；可在 **Plugins → Claw tools → Agent 预设** 为每个机器人分别改选其它预设或“跟随 Bots 页”。`/whoami` 会显示当前角色与生效预设，`/new`、`/clear`、`/stop`、`/status`、`/context`、`/compact` 只作用于发送者自己的角色会话（`/new`、`/status`、`/context`、`/compact` 需在主聊天，`/stop` 任意已绑定聊天均可）。管理员名单同时决定谁获得 `claw-admin`（shell/文件/子代理）工具，请只添加可信任的人。
 7. 空闲自动压缩（Claw tools 默认启用）：IM 托管会话静默 30 分钟（可配置）后自动在会话内执行 `/compact`，让下一条消息从更短、可缓存的上下文开始；只有真实消息/回合会重新计时，压缩生成的 checkpoint 与 runtime-context 快照不算新活动；可压缩历史（去掉系统提示与最后保留节点后的会话内容）低于 8000 tokens（可配置）时不压缩。压缩失败（如摘要没有变小、模型流超时）只记录告警，不立即重试；下一条真实消息或手动 `/compact` 会再次触发。
 8. 侧栏会话标题：Claw tools 会为飞书/微信会话补上可读标题与最新发送者 uid（默认会话如 `羊副市长-Wechat · o9cq_fake_user@im.wechat`；角色会话如 `管理员 · o9cq_fake_user@im.wechat · 羊副市长-Wechat`、`普通用户 · o9cq_fake_user@im.wechat · 羊副市长-Wechat`，角色与 uid 在前，窄侧栏也能看到 uid，完整标题见悬停卡片）。同一角色会话换人发言时 uid 会刷新；手动改名不会被覆盖；旧的会话日志在插件启动后自动补齐，新会话在首次打开时命名。
 
@@ -54,7 +54,7 @@
 | 引用消息 | ✅ | 入站渲染引用摘要；出站不带引用（平台 sendmessage 无引用字段） |
 | 输入中提示 | ✅ | ✅（尽力而为） |
 | 多机器人/多账号 | ✅ | ✅（官方 connector 每 bot 一实例） |
-| 会话指令 | openclaw 自有 | ✅ `/stop` `/new` `/clear` `/status` `/compact` + Claw tools 扩展 `/whoami` `/effort` `/help`（权限可配；角色会话内按发送者角色执行） |
+| 会话指令 | openclaw 自有 | ✅ `/stop` `/new` `/clear` `/status` `/compact` + Claw tools 扩展 `/whoami` `/context` `/effort` `/help`（权限可配；角色会话内按发送者角色执行；`/context` 只读） |
 | 管理员 / 普通用户角色预设 | ❌ | ✅（Claw tools 内置 `claw-admin` / `claw-user` 预设，按发送者角色路由到独立会话） |
 | 空闲自动压缩上下文 | ❌ | ✅（Claw tools 新增；真实 IM 会话已验证自动触发、失败诊断与 checkpoint/可压缩历史防护） |
 
