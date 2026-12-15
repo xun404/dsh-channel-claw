@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Claw tools",
-    "description": "Tools that work alongside bots: currently idle context compaction (runs /compact after a quiet window so the next message starts from a shorter cacheable prefix), with room for more bot tooling and settings.",
+    "description": "Tools that work alongside bots: currently idle context compaction (runs /compact after a quiet window) and per-bot model reasoning effort (Low/High/Max, with the native Bots page untouched), with room for more bot tooling and settings.",
     "detail": "docs/DETAIL.md"
   }
 }

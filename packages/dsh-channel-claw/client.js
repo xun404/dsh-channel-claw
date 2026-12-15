@@ -23,6 +23,16 @@
  * next idle window without remounting the plugin and without dropping the timers of other sessions. The copy under the
  * Save button says so; keep that promise true if the Host fields ever stop being volatile.
  *
+ * ## Bot model effort section
+ *
+ * The second section lists the bots from the official Bots page (via the `imConnector` Remote's `watch` stream) and
+ * lets the user pick a reasoning effort for each bot's answering agent. Bot data is not part of this row's form, so
+ * it is read through the optional `remote.imConnector` / `remote.models` child injection and cached in the page's
+ * local state; the read-only model catalog supplies the exact levels the bot's provider/model advertises. The
+ * selected levels are stored in this row's volatile `botEffort` map keyed by source id (`im-connector:bot-…`), and
+ * the Host plugin applies them to the dispatcher agents without changing the native Bots page. When the Bots page or
+ * model catalog is not mounted, the section explains why it cannot list bots and still allows clearing overrides.
+ *
  * ## Units and drafts
  *
  * The Host stores `idleMs` in milliseconds while a person thinks in minutes. The page converts at the boundary
@@ -79,6 +89,22 @@ window.__ModuleLoader__.load({
       readonly: '当前配置为只读，无法从页面修改。',
       noForm: '该配置页缺少 Host 表单数据。',
       restartHint: '不会重启插件',
+      effortSection: '机器人模型（思考强度）',
+      effortIntro: '为每个机器人的回答 Agent 选择思考强度（如 Low / High / Max）。留空表示跟随模型默认（原生行为）。Host 会按该机器人 dispatcher 的模型路由校验；保存后对已打开的会话立即生效，并在每次会话创建或恢复时应用。',
+      effortDefault: '跟随模型默认',
+      effortNone: '该模型未声明思考强度，无法设置。',
+      effortNoDispatcher: '未配置回答 Agent（dispatcher），暂无可设置的模型。',
+      effortPlaceholder: '如 high / max（留空跟随模型默认）',
+      effortSave: '保存思考强度',
+      effortReset: '全部恢复默认',
+      effortSaved: '已保存，立即生效',
+      effortHint: '无法读取模型目录时可手动填写 effort id；Host 会校验，不支持的级别会被跳过并记录警告。',
+      effortLoading: '正在读取机器人与模型目录…',
+      effortUnavailable: '未挂载 Bots 页（IM 连接器界面），无法列出机器人；仍可恢复默认。',
+      effortError: '读取机器人与模型失败：{message}',
+      effortRefresh: '刷新',
+      effortNoBots: '还没有机器人；请先在 Bots 页创建。',
+      effortNoOverride: '当前没有覆盖项',
     }
     const en = {
       summary: 'Compacts after {minutes} min idle · skips below {tokens} tokens',
@@ -103,6 +129,22 @@ window.__ModuleLoader__.load({
       readonly: 'Configuration is read-only on this Host.',
       noForm: 'This configuration page received no Host form.',
       restartHint: 'no plugin restart',
+      effortSection: 'Bot model (reasoning effort)',
+      effortIntro: 'Pick a thinking level (for example Low / High / Max) for each bot\'s answering agent. Leave it empty to follow the model default (native behaviour). The Host validates the level against the bot dispatcher\'s model route; a save applies to open sessions immediately and to every session creation or resume.',
+      effortDefault: 'Model default',
+      effortNone: 'This model advertises no reasoning levels.',
+      effortNoDispatcher: 'No answering agent (dispatcher) configured; no model to set an effort for.',
+      effortPlaceholder: 'e.g. high / max (empty follows the model default)',
+      effortSave: 'Save reasoning effort',
+      effortReset: 'Reset all to default',
+      effortSaved: 'Saved; takes effect immediately',
+      effortHint: 'When the model catalog is unavailable, type the effort id manually; the Host validates it and skips unsupported levels with a warning.',
+      effortLoading: 'Reading bots and model catalog…',
+      effortUnavailable: 'The Bots page (IM connector UI) is not mounted, so bots cannot be listed; overrides can still be reset.',
+      effortError: 'Reading bots and models failed: {message}',
+      effortRefresh: 'Refresh',
+      effortNoBots: 'No bots yet; create one on the Bots page first.',
+      effortNoOverride: 'No overrides',
     }
 
     /** Interpolate one dictionary entry; unknown keys stay visible so a missing translation is noticeable in review. */
@@ -126,15 +168,121 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Structural equality for plain JSON values (the form values are plain data). */
+    function sameJson(left, right) {
+      if (left === right) return true
+      try {
+        return JSON.stringify(left) === JSON.stringify(right)
+      } catch {
+        return false
+      }
+    }
+
     /**
-     * Whether the user layer overrides `field`.
+     * Whether the user layer overrides `field` with a value that differs from the inherited base.
      *
-     * Presence, not value equality: an override that equals the default is still an override, and the Host's
-     * `form.state.user` is the only layer that can tell the difference (the effective `value` cannot).
+     * The Host marks a field overridden by its presence in `form.state.user`, even when the value equals the default.
+     * The settings write path can leave such equal-to-base entries behind after resetting one field while another
+     * override remains (it serializes the whole next section), so the page additionally compares with `state.base` to
+     * badge only real changes; otherwise a freshly reset field would still read "Overridden". The Reset button follows
+     * the same predicate, because resetting a field already equal to its default is a no-op.
      */
     function overridden(state, field) {
       const user = state && state.user && typeof state.user === 'object' ? state.user : {}
-      return Object.prototype.hasOwnProperty.call(user, field)
+      if (!Object.prototype.hasOwnProperty.call(user, field)) return false
+      const base = state && state.base && typeof state.base === 'object' ? state.base : {}
+      return !sameJson(user[field], base[field])
+    }
+
+    /**
+     * Readers for the bot-effort section, filled by the optional `remote.imConnector` / `remote.models` child
+     * injection in `apply`. Kept in one module-scoped object because `plugins.row.config` passes the component only
+     * the Host form; a single page instance exists per browser page, and the readers are cleared when the optional
+     * child is disposed.
+     */
+    const pageServices = {
+      loadBots: undefined,
+      loadCatalog: undefined,
+    }
+
+    /** Reject after `ms` so the page never hangs on a stream that does not answer. */
+    function withTimeout(promise, ms, message) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(message)), ms)
+        promise.then(
+          (value) => { clearTimeout(timer); resolve(value) },
+          (error) => { clearTimeout(timer); reject(error) },
+        )
+      })
+    }
+
+    /**
+     * Read the current bot list from the IM connector's `watch` stream.
+     *
+     * `watch` is a stream method: the first snapshot already carries every stored bot, so the stream is cancelled
+     * and disposed right after that snapshot. A timeout/error rejects so the page can show the reason instead of an
+     * empty list that would look like "no bots".
+     */
+    async function readBots(remote) {
+      const controller = new AbortController()
+      let handle
+      try {
+        handle = remote.imConnector.watch(controller.signal)
+        const snapshot = await withTimeout((async () => {
+          for await (const value of handle) return value
+          return undefined
+        })(), 6000, 'IM bots stream did not answer')
+        return Array.isArray(snapshot?.bots) ? snapshot.bots : []
+      } finally {
+        controller.abort()
+        try { handle?.dispose?.() } catch {}
+      }
+    }
+
+    /** Read the Host model catalog, or null when the catalog call is not available/refused. */
+    async function readCatalog(remote) {
+      const result = await withTimeout(remote.models.catalog(), 6000, 'model catalog did not answer')
+      return result && result.ok ? result.value : null
+    }
+
+    /** Source id of one bot, the key of its admission rule and of its `botEffort` override. */
+    function sourceIdOf(bot) {
+      return `im-connector:${bot.id}`
+    }
+
+    /** Draft of the per-bot effort map from the accepted Host section (empty strings omitted). */
+    function effortDraftFrom(state) {
+      const raw = state && state.value && typeof state.value === 'object' ? state.value.botEffort : undefined
+      const draft = {}
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [key, value] of Object.entries(raw)) {
+          if (typeof value === 'string' && value.trim() !== '') draft[key] = value.trim()
+        }
+      }
+      return draft
+    }
+
+    /** Raw user-layer `botEffort` map, used to mark per-bot overrides. */
+    function userEffortMap(state) {
+      const user = state && state.user && typeof state.user === 'object' ? state.user.botEffort : undefined
+      return user && typeof user === 'object' && !Array.isArray(user) ? user : {}
+    }
+
+    /**
+     * Advertised reasoning choices for one bot route from the model catalog.
+     *
+     * Three outcomes: `ready` with concrete levels; `none` when the model is known but advertises no reasoning
+     * metadata; `unavailable` when the catalog failed, lacks the provider/model, or the route is not configured —
+     * the page then falls back to a free-text effort id, and the Host still validates it.
+     */
+    function effortChoices(catalog, provider, model) {
+      if (!catalog || !Array.isArray(catalog.groups)) return { status: 'unavailable', efforts: [] }
+      const group = catalog.groups.find(entry => entry.id === provider)
+      const entry = group && Array.isArray(group.models) ? group.models.find(item => item.id === model) : undefined
+      if (!entry) return { status: 'unavailable', efforts: [] }
+      const reasoning = entry.reasoning
+      if (!reasoning || !Array.isArray(reasoning.efforts) || reasoning.efforts.length === 0) return { status: 'none', efforts: [] }
+      return { status: 'ready', efforts: reasoning.efforts }
     }
 
     // Theme tokens keep this readable in light and dark mode without importing the primitives package. `primary` and
@@ -149,6 +297,10 @@ window.__ModuleLoader__.load({
       label: { fontWeight: 500 },
       badge: { fontSize: '11px', padding: '1px 6px', borderRadius: '999px', border: '1px solid var(--dsw-alias-border-l2)', color: 'var(--dsw-alias-label-secondary)' },
       input: { height: '32px', width: '180px', boxSizing: 'border-box', padding: '0 10px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '13px', outline: 'none' },
+      select: { height: '32px', minWidth: '260px', maxWidth: '100%', padding: '0 8px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', fontSize: '13px' },
+      botList: { display: 'flex', flexDirection: 'column' },
+      botRow: { display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px 0', borderBottom: '1px solid var(--dsw-alias-border-l1)' },
+      meta: { color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
       hint: { margin: 0, color: 'var(--dsw-alias-label-secondary)', fontSize: '12px' },
       error: { margin: 0, color: 'var(--dsw-alias-state-error-primary)', fontSize: '12px' },
       actions: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' },
@@ -177,6 +329,16 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = React.useState(() => syncFrom(state))
       const [status, setStatus] = React.useState('idle')
       const [message, setMessage] = React.useState('')
+      // Bot-effort section state: the bot list and model catalog are read asynchronously through the optional
+      // remote child; the effort draft mirrors the accepted `botEffort` map and is saved separately from compaction.
+      const [bots, setBots] = React.useState([])
+      const [catalog, setCatalog] = React.useState(null)
+      const [botsState, setBotsState] = React.useState('loading')
+      const [botsError, setBotsError] = React.useState('')
+      const [effortDraft, setEffortDraft] = React.useState(() => effortDraftFrom(state))
+      const [effortStatus, setEffortStatus] = React.useState('idle')
+      const [effortMessage, setEffortMessage] = React.useState('')
+      const [reloadTick, setReloadTick] = React.useState(0)
 
       // Re-sync the drafts whenever the Host accepts a new revision: under the page's serial write queue every
       // accepted write (this page's save/reset or another surface's edit) bumps the revision, so this is the single
@@ -184,9 +346,42 @@ window.__ModuleLoader__.load({
       // unrelated snapshot updates.
       React.useEffect(() => {
         setDraft(syncFrom(state))
+        setEffortDraft(effortDraftFrom(state))
         setStatus('idle')
         setMessage('')
+        setEffortStatus('idle')
+        setEffortMessage('')
       }, [revision])
+
+      // Read the bot list and model catalog once per mount/refresh. A missing remote child (no Bots page in this
+      // deployment) becomes an explanatory state, never an empty list that looks like "no bots".
+      React.useEffect(() => {
+        let cancelled = false
+        const services = pageServices
+        if (typeof services.loadBots !== 'function') {
+          setBotsState('unavailable')
+          return undefined
+        }
+        setBotsState('loading')
+        setBotsError('')
+        void (async () => {
+          try {
+            const [list, modelCatalog] = await Promise.all([
+              services.loadBots(),
+              typeof services.loadCatalog === 'function' ? services.loadCatalog().catch(() => null) : Promise.resolve(null),
+            ])
+            if (cancelled) return
+            setBots(Array.isArray(list) ? list : [])
+            setCatalog(modelCatalog)
+            setBotsState('ready')
+          } catch (error) {
+            if (cancelled) return
+            setBotsError(error && error.message ? error.message : String(error))
+            setBotsState('error')
+          }
+        })()
+        return () => { cancelled = true }
+      }, [reloadTick])
 
       // The row's one-liner in list views: derive it from the accepted values, not the draft, so a summary never
       // shows unsaved edits. A summary rendered while the form is still loading uses the documented defaults.
@@ -262,6 +457,124 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const effortBusy = effortStatus === 'saving'
+      const effortDisabled = !writable || effortBusy
+      const hasEffortOverride = Object.keys(userEffortMap(state)).length > 0
+
+      // Saving effort replaces the whole `botEffort` map with the non-empty draft entries in one mutation. Sending
+      // the map as one value avoids nested-path semantics for an arbitrary map and keeps the write atomic with the
+      // revision fence; the Host commits it as a volatile update and re-applies it to live bots.
+      const saveEffort = async () => {
+        if (effortDisabled || botsState !== 'ready') return
+        setEffortStatus('saving')
+        setEffortMessage('')
+        const next = {}
+        for (const [sourceId, value] of Object.entries(effortDraft)) {
+          const trimmed = String(value ?? '').trim()
+          if (trimmed !== '') next[sourceId] = trimmed
+        }
+        try {
+          const ok = await form.mutate([{ op: 'set', path: ['botEffort'], value: next }], state.revision)
+          setEffortStatus(ok ? 'saved' : 'refused')
+          if (!ok) setEffortMessage(t('refused'))
+        } catch (error) {
+          setEffortStatus('failed')
+          setEffortMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
+        }
+      }
+
+      // Clearing the whole map returns every bot to the model default; live agents revert only efforts this plugin
+      // applied itself (see the host module header).
+      const resetEffort = async () => {
+        if (effortDisabled) return
+        setEffortStatus('saving')
+        setEffortMessage('')
+        try {
+          const ok = await form.mutate([{ op: 'unset', path: ['botEffort'] }], state.revision)
+          setEffortStatus(ok ? 'saved' : 'refused')
+          if (!ok) setEffortMessage(t('refused'))
+        } catch (error) {
+          setEffortStatus('failed')
+          setEffortMessage(t('failed', { message: error && error.message ? error.message : String(error) }))
+        }
+      }
+
+      /**
+       * Render one bot row: its label, platform/model route, override marker and the effort control.
+       *
+       * The control is chosen from the catalog's metadata for that exact route: a select with the advertised levels
+       * when available, a note when the model advertises none, and a free-text fallback when the catalog or route is
+       * missing. A stale/draft level not in the catalog stays visible as an option so opening the page never silently
+       * drops a hand-written override.
+       */
+      const renderEffortRow = (bot) => {
+        const sourceId = sourceIdOf(bot)
+        const dispatch = bot.access && bot.access.dispatch ? bot.access.dispatch : undefined
+        const value = effortDraft[sourceId] ?? ''
+        const over = Object.prototype.hasOwnProperty.call(userEffortMap(state), sourceId)
+        const controlId = `cc-effort-${sourceId}`
+        const setValue = (next) => {
+          const trimmed = String(next ?? '').trim()
+          setEffortDraft((current) => {
+            const copy = { ...current }
+            if (trimmed === '') delete copy[sourceId]
+            else copy[sourceId] = trimmed
+            return copy
+          })
+          if (effortStatus === 'saved' || effortStatus === 'refused' || effortStatus === 'failed') {
+            setEffortStatus('idle')
+            setEffortMessage('')
+          }
+        }
+        let control
+        if (!dispatch) {
+          control = h('p', { style: styles.hint }, t('effortNoDispatcher'))
+        } else {
+          const choices = effortChoices(catalog, dispatch.provider, dispatch.model)
+          if (choices.status === 'ready') {
+            const options = [{ id: '', name: t('effortDefault') }, ...choices.efforts.map(level => ({ id: level.id, name: level.name || level.id }))]
+            if (value !== '' && !options.some(option => option.id === value)) options.push({ id: value, name: value })
+            control = h('select', {
+              id: controlId,
+              style: styles.select,
+              value,
+              disabled: effortDisabled,
+              onChange: event => setValue(event.target.value),
+            }, options.map(option => h('option', { key: option.id, value: option.id }, option.name)))
+          } else if (choices.status === 'none') {
+            control = value === ''
+              ? h('p', { style: styles.hint }, t('effortNone'))
+              : h('select', {
+                  id: controlId,
+                  style: styles.select,
+                  value,
+                  disabled: effortDisabled,
+                  onChange: event => setValue(event.target.value),
+                },
+                h('option', { value: '' }, t('effortDefault')),
+                h('option', { value }, value))
+          } else {
+            control = h('input', {
+              id: controlId,
+              style: styles.input,
+              type: 'text',
+              value,
+              disabled: effortDisabled,
+              placeholder: t('effortPlaceholder'),
+              onChange: event => setValue(event.target.value),
+            })
+          }
+        }
+        return h('div', { style: styles.botRow, key: sourceId },
+          h('div', { style: styles.labelRow },
+            h('label', { htmlFor: dispatch ? controlId : undefined, style: styles.label }, bot.label || bot.id),
+            h('span', { style: styles.meta }, `${bot.platform}${dispatch ? ` · ${dispatch.provider}/${dispatch.model}` : ''}`),
+            over ? h('span', { style: styles.badge }, t('overridden')) : null,
+          ),
+          control,
+        )
+      }
+
       /**
        * Render one labelled numeric field.
        *
@@ -318,6 +631,44 @@ window.__ModuleLoader__.load({
             status === 'failed' || status === 'refused' ? h('span', { style: styles.error, role: 'alert' }, message) : null,
           ),
         ),
+        h('section', { style: styles.section, 'aria-label': t('effortSection') },
+          h('div', { style: styles.labelRow },
+            h('h3', { style: styles.heading }, t('effortSection')),
+            h('button', {
+              type: 'button',
+              style: styles.secondary(botsState === 'loading'),
+              disabled: botsState === 'loading',
+              onClick: () => setReloadTick(tick => tick + 1),
+            }, t('effortRefresh')),
+          ),
+          h('p', { style: styles.hint }, t('effortIntro')),
+          botsState === 'loading'
+            ? h('p', { style: styles.hint }, t('effortLoading'))
+            : botsState === 'unavailable'
+              ? h('p', { style: styles.hint }, t('effortUnavailable'))
+              : botsState === 'error'
+                ? h('p', { style: styles.error, role: 'alert' }, t('effortError', { message: botsError }))
+                : bots.length === 0
+                  ? h('p', { style: styles.hint }, t('effortNoBots'))
+                  : h('div', { style: styles.botList }, bots.map(renderEffortRow)),
+          h('div', { style: styles.actions },
+            h('button', {
+              type: 'button',
+              style: styles.primary(effortDisabled || botsState !== 'ready'),
+              disabled: effortDisabled || botsState !== 'ready',
+              onClick: saveEffort,
+            }, effortBusy ? t('saving') : t('effortSave')),
+            h('button', {
+              type: 'button',
+              style: styles.secondary(effortDisabled || !hasEffortOverride),
+              disabled: effortDisabled || !hasEffortOverride,
+              onClick: resetEffort,
+            }, t('effortReset')),
+            effortStatus === 'saved' ? h('span', { style: styles.ok, role: 'status' }, t('effortSaved')) : null,
+            effortStatus === 'failed' || effortStatus === 'refused' ? h('span', { style: styles.error, role: 'alert' }, effortMessage) : null,
+          ),
+          botsState === 'ready' ? h('p', { style: styles.hint }, t('effortHint')) : null,
+        ),
         !writable ? h('p', { style: styles.note }, t('readonly')) : null,
         h('p', { style: styles.note }, t('restartHint')),
       )
@@ -329,6 +680,17 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }))
+        // Optional child: the bot list comes from the official Bots page's `imConnector` Remote and the model catalog
+        // from the model-selection Remote. Without them the page stays registered and the effort section explains
+        // why it cannot list bots; the plugin never requires those UI packages to load.
+        ctx.inject(['remote', 'remote.imConnector', 'remote.models'], (scope) => {
+          pageServices.loadBots = () => readBots(scope.remote)
+          pageServices.loadCatalog = () => readCatalog(scope.remote)
+          scope.effect(() => () => {
+            pageServices.loadBots = undefined
+            pageServices.loadCatalog = undefined
+          }, 'dsh-channel-claw: bot readers')
+        })
         ctx.effect(() => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
           name: 'plugins.row.config',
           key: '@dsh-channel/dsh-channel-claw#dsh-channel-claw',
