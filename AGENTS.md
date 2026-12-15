@@ -9,9 +9,10 @@ Two **independent** DeepSeek Harness (DSH) bundles built on the official IM subs
 - **`@dsh-channel/dsh-weixin`** (`packages/dsh-weixin` + adapter/connector packages): the `weixin` platform of the
   official Bots page. It owns only the Weixin channel.
 - **`@dsh-channel/dsh-channel-claw`** (`packages/dsh-channel-claw`): **Claw tools**, a toolkit that works alongside
-  bots. Today it contains idle context compaction of hosted IM sessions, per-bot model reasoning effort, and
-  extended chat commands with configurable permissions; future bot tooling and settings belong here as additional
-  sections/rows. It is independent of any channel and works for every connector platform (Feishu, Weixin, …).
+  bots. Today it contains idle context compaction of hosted IM sessions, per-bot model reasoning effort, extended
+  chat commands with configurable permissions, and one-click clearing of bot dispatcher sessions; future bot tooling
+  and settings belong here as additional sections/rows. It is independent of any channel and works for every
+  connector platform (Feishu, Weixin, …).
 
 Do not couple the two bundles. Claw tools may use the IM host, live agents and command runtime, but Weixin must not
 depend on Claw tools and Claw tools must not import Weixin code.
@@ -90,6 +91,13 @@ and must not touch a live profile, credentials or the network.
   counts as an admin. `/effort <level>` validates against `ctx.llm.resolveModelInfo` and persists the `botEffort` map
   through `ctx.configEditor.edit` on this plugin's loader entry (the same profile patch the page writes; it does not
   nest inside an HMR transaction from a real request context). Never handle unknown commands — pass them to `next()`.
+- **Bot session clearing** (`dsh-channel-claw/sessions.js`): the page lists/clears sessions through an authenticated
+  same-origin `ctx.connection.fetch` route (`GET/POST /api/claw-tools/sessions`), not a generated Remote. Clear calls
+  the native `ctx.im.sessions.reset(key, 'claw-tools:clear-sessions', { expectedGeneration })` — the `/new` path —
+  only for dispatcher sessions of current `ctx.imConnector.list()` bots; unknown sources are 404 and arbitrary hosted
+  sessions are out of reach. The old session log stays in the session store; bot records, credentials and bindings
+  are untouched. Keep the route inside the connection auth fence and never add a GET side effect: list is GET, clear
+  is POST.
 - **Bot reasoning effort** (`dsh-channel-claw`): the native Bots page and IM host never set an effort, so Claw tools
   hooks `agent/created` (serial, before the first request), the plugin mount, and `loader/volatile-update`; it reads
   the bot's dispatcher record from `ctx.im.sessions.of(sessionId)` (key `im:dispatcher:<source id>`), validates the

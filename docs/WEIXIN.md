@@ -34,7 +34,7 @@
 - token 失效（`errcode -14`）时机器人停止，Bots 页可感知；用 **Replace secret** 重新扫码恢复。
 - 单进程独占 `$DSH_HOME`（官方 IM 限制）：不要同时运行两个 DSH 进程使用同一份数据。
 - 媒体使用 AES-128-ECB 加密上传/下载；单个媒体默认上限 10 MiB。
-- 空闲自动压缩属于独立的 Claw tools Bundle（见 [packages/dsh-channel-claw/docs/DETAIL.md](../packages/dsh-channel-claw/docs/DETAIL.md)），飞书/微信托管会话都生效，微信通道本身不依赖它。
+- 空闲自动压缩、机器人思考强度、命令权限与“机器人会话一键清除”属于独立的 Claw tools Bundle（见 [packages/dsh-channel-claw/docs/DETAIL.md](../packages/dsh-channel-claw/docs/DETAIL.md)），飞书/微信托管会话都生效，微信通道本身不依赖它。会话清除可在 **Plugins → Claw tools → 机器人会话** 操作（等同聊天内 `/new`；保留历史日志，不改动机器人配置与登录状态）。
 
 ## 与参考项目（openclaw-weixin）的功能对照
 

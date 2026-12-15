@@ -69,6 +69,24 @@ Read-only commands (`/help`, `/status`, `/whoami`, bare `/effort`) are always al
 rule for `/status` and `/help`. Unaddressed commands in groups and unknown `/names` fall through untouched. When
 Claw tools is absent or disabled, the native commands behave exactly as before.
 
+### 4. Bot sessions: one-click clear
+
+The configuration page lists every current connector bot with its dispatcher session (`im:dispatcher:<source id>`)
+and offers **Clear session** per bot plus **Clear all bot sessions** in one click. Clearing calls the native
+`ctx.im.sessions.reset` — exactly what `/new` does in chat: it cancels a running turn, disposes the live agent and
+advances the session generation, so the next message starts a fresh context. The previous session log stays in the
+session store; bot configuration, credentials, access rules and chat bindings are untouched, and the bot stays online.
+
+- The page talks to the Host through an authenticated same-origin route registered by the plugin
+  (`GET/POST /api/claw-tools/sessions`, `ctx.connection.fetch`): GET lists bots and their sessions (session id,
+  generation, live/cold status, bound chat count); POST `{}` clears all listed bots, POST `{ sourceId }` clears one.
+- Only dispatcher sessions of **current connector bots** are listable/clearable; an unknown `sourceId` is refused (404)
+  and arbitrary hosted sessions (tasks, one-shots, other plugins) are out of reach. Each reset passes
+  `expectedGeneration`, so a concurrent reset is reported as `changed` rather than clobbering a newer generation;
+  one bot's failure does not abort a global clear.
+- The route sits inside the web connection's trust/authentication fence (owner peer only); without the `connection`
+  service (non-web composition) the section reports that it cannot load the list.
+
 ## Configuration
 
 Open **Plugins → Claw tools → dsh-channel-claw → configure**:
@@ -94,6 +112,14 @@ Open **Plugins → Claw tools → dsh-channel-claw → configure**:
 | Admin sender IDs | empty | One sender id per line (bare id, `platform:id` or `botId|id`). The bot owner is always an admin. |
 | Per-command overrides | empty | Optional `Follow global` / `Everyone` / `Admins only` per privileged command. |
 
+**Bot sessions**
+
+| Control | Meaning |
+|---|---|
+| Refresh sessions | Re-read the bot/session list from the Host route. |
+| Clear session (per bot) | Reset that bot's dispatcher session (equivalent to `/new`); disabled when the bot has no session. |
+| Clear all bot sessions | Reset every listed bot's dispatcher session in one click; disabled when no bot has a session. |
+
 Saving writes a profile override (`cordis.patch.yml`); the row itself declares no config, so only fields with real
 overrides are serialized. Resetting clears the override and restores the defaults above.
 
@@ -118,3 +144,7 @@ overrides are serialized. Resetting clears the override and restores the default
   executed by the native plugin and keep its durable receipts. `/effort <level>` needs the profile configuration
   editor (`ctx.configEditor`) to persist; a deployment without it is told to use the Plugins page. Native passthrough
   names are read from the native row when readable; otherwise only `/compact` is gated.
+- Clearing a session resets the **dispatcher** session only; the old session log file is kept in the session store
+  (not deleted) and a new session id/generation is created on the next message. A bot with a session owned by a
+  different plugin owner or with no dispatcher configured is not cleared. The clear route exists only in web
+  compositions with the `connection` service; on a non-web composition the page shows that the list failed to load.
