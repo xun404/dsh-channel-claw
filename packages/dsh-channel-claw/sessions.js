@@ -34,7 +34,7 @@
  * @module @dsh-channel/dsh-channel-claw/sessions
  */
 
-import { ROLE_ADMIN, ROLE_NATIVE, ROLE_USER, SESSION_ROLES, sessionKeyFor } from './roles.js'
+import { roleSessionInfo, ROLE_ADMIN, ROLE_NATIVE, ROLE_USER, SESSION_ROLES, sessionKeyFor } from './roles.js'
 
 /** Exact same-origin HTTP path of the bot-session API (below `/api`, authenticated by Connection). */
 export const SESSIONS_PATH = '/api/claw-tools/sessions'
@@ -113,26 +113,27 @@ export function createClawSessions(ctx) {
       }
     }
     const service = connector()
+    let connectorRead = false
     if (service !== undefined && typeof service.list === 'function') {
       try {
         for (const bot of service.list()) {
           if (bot !== null && typeof bot === 'object' && typeof bot.id === 'string') add(`${CONNECTOR_SOURCE_PREFIX}${bot.id}`)
         }
+        // A mounted connector with zero bots means every bot was deleted: stale dispatcher records must not become
+        // listed/clearable through the fallback. Only an absent or unreadable connector falls back to record-derived
+        // sources (minimal compositions without the Bots page).
+        connectorRead = true
       } catch {
-        // Fall through to the record-derived list.
+        connectorRead = false
       }
     }
-    if (sources.length === 0) {
+    if (!connectorRead) {
       try {
         for (const record of ctx.im.sessions.list()) {
-          if (record !== null && typeof record === 'object' && typeof record.key === 'string'
-            && record.key.startsWith(`im:dispatcher:${CONNECTOR_SOURCE_PREFIX}`)) {
-            const rest = record.key.slice('im:dispatcher:'.length)
-            const sourceId = rest.endsWith(`:${ROLE_ADMIN}`) ? rest.slice(0, -(ROLE_ADMIN.length + 1))
-              : rest.endsWith(`:${ROLE_USER}`) ? rest.slice(0, -(ROLE_USER.length + 1))
-                : rest
-            add(sourceId)
-          }
+          if (record === null || typeof record !== 'object' || typeof record.key !== 'string') continue
+          if (!record.key.startsWith(`im:dispatcher:${CONNECTOR_SOURCE_PREFIX}`)) continue
+          const info = roleSessionInfo(record)
+          if (info !== undefined) add(info.sourceId)
         }
       } catch {
         // No IM host sessions; return what we have.
@@ -297,14 +298,21 @@ export function createClawSessionRoutes(ctx) {
       if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         return jsonResponse({ ok: false, error: 'invalid-body' }, 400)
       }
+      // An explicit but empty/whitespace `sourceId` is a client bug, not a request to clear every bot: only a body
+      // without the property means "all sessions". This prevents a blank UI field from triggering a destructive bulk
+      // clear.
+      const hasSource = Object.prototype.hasOwnProperty.call(body, 'sourceId')
       const rawSource = body.sourceId
-      if (rawSource !== undefined && typeof rawSource !== 'string') return jsonResponse({ ok: false, error: 'invalid-source' }, 400)
+      if (hasSource && (typeof rawSource !== 'string' || rawSource.trim() === '')) {
+        return jsonResponse({ ok: false, error: 'invalid-source' }, 400)
+      }
+      const hasRole = Object.prototype.hasOwnProperty.call(body, 'role')
       const rawRole = body.role
-      if (rawRole !== undefined && (typeof rawRole !== 'string' || !isRole(rawRole.trim()))) {
+      if (hasRole && (typeof rawRole !== 'string' || rawRole.trim() === '' || !isRole(rawRole.trim()))) {
         return jsonResponse({ ok: false, error: 'invalid-role' }, 400)
       }
-      const sourceId = typeof rawSource === 'string' && rawSource.trim() !== '' ? rawSource.trim() : undefined
-      const role = typeof rawRole === 'string' && rawRole.trim() !== '' ? rawRole.trim() : undefined
+      const sourceId = hasSource ? rawSource.trim() : undefined
+      const role = hasRole ? rawRole.trim() : undefined
       if (role !== undefined && sourceId === undefined) return jsonResponse({ ok: false, error: 'invalid-source' }, 400)
       const result = await api.clear({ ...(sourceId === undefined ? {} : { sourceId }), ...(role === undefined ? {} : { role }) })
       if (result.ok === false) {

@@ -37,8 +37,10 @@
  *   (`weixin:f92f…|o9…`, the native convention) or the connector record id (`bot-9fdf…|o9…`). In addition, the bot's
  *   recorded owner (`imConnector` bot record, the person who scanned the QR code) always counts as an admin, so
  *   switching a bot to admin-only does not lock its owner out of `/stop`/`/new`.
- * - **Unknown commands stay untouched.** A `/name` that is neither a native built-in nor a configured passthrough nor
- *   one of ours is passed to `next()`, so it reaches the dispatcher as model input exactly as before.
+ * - **Unknown commands fall through to the dispatcher as model input.** A `/name` that is neither a native built-in
+ *   nor a configured passthrough nor one of ours is passed to `next()`; for a role-routed sender the Claw role router
+ *   then delivers it to the sender's role session (the native dispatcher would have taken it for a native session).
+ *   This keeps every slash-prefixed message inside the sender's role preset instead of leaking to the native preset.
  * - **Passthrough names are read from the native row.** If the native `im-session-commands` row is configured with
  *   extra `passthrough` names, those are gated as privileged too; default is `compact`. Reading its config is
  *   read-only and optional (missing service → default).
@@ -192,6 +194,34 @@ export function createClawCommands(ctx, config = {}, options = {}) {
     return [...DEFAULT_PASSTHROUGH]
   }
 
+  /** Native command authority (`allow`/`admins`), read only to avoid bypassing the native gate on fallback paths. */
+  const nativeAuthority = () => {
+    try {
+      const editor = ctx.get('configEditor')
+      if (editor && typeof editor.entries === 'function') {
+        const entry = editor.entries().find(row => row?.options?.id === NATIVE_COMMANDS_ROW_ID)
+        const config = entry?.options?.config ?? {}
+        const allow = config.allow === 'admins' ? 'admins' : 'all'
+        const admins = Array.isArray(config.admins)
+          ? config.admins.filter(entry => typeof entry === 'string' && entry !== '')
+          : []
+        return { allow, admins }
+      }
+    } catch {
+      // A composition without configEditor keeps the native default (everyone).
+    }
+    return { allow: 'all', admins: [] }
+  }
+
+  /** Whether the native command plugin would let this sender run a privileged command (it only checks its own row). */
+  const permittedByNative = (event) => {
+    const { allow, admins } = nativeAuthority()
+    if (allow !== 'admins') return true
+    const sender = event?.message?.sender?.id
+    const botId = event?.message?.chat?.bot
+    return admins.includes(sender) || (typeof botId === 'string' && admins.includes(`${botId}|${sender}`))
+  }
+
   /** Publish one reply, idempotent for a redelivered message key. */
   const reply = async (event, text) => {
     try {
@@ -245,7 +275,7 @@ export function createClawCommands(ctx, config = {}, options = {}) {
       `/effort <级别> — 设置当前机器人的思考强度${ruleNote('effort')}（/effort default 恢复模型默认）`,
       '',
       `命令权限：${access === 'admins' ? '仅管理员与机器人所有者' : '所有人可执行'}（可在 Plugins → Claw tools 配置）`,
-      '角色会话：管理员与普通用户各自使用独立会话与 Agent 预设；/new、/clear、/stop、/status、/compact 只作用于发送者自己的角色会话。',
+      '角色会话（启用角色预设时）：管理员与普通用户各自使用独立会话与 Agent 预设；/new、/clear、/stop、/status、/compact 只作用于发送者自己的会话（/new、/status、/compact 需在主会话；/stop 可在任一绑定聊天）。',
     )
     return lines.join('\n')
   }
@@ -259,13 +289,18 @@ export function createClawCommands(ctx, config = {}, options = {}) {
     const chatType = message.chat?.ref?.type === 'group' ? '群聊' : '私聊'
     const access = accessMode()
     const admin = isAdmin(event, bot)
-    const roleLine = roleInfo === undefined
-      ? '角色：未知'
-      : `角色：${roleInfo.roleLabel}（${roleInfo.routed
-          ? `独立会话 · 预设 ${roleInfo.preset}`
-          : roleInfo.nativePreset
-            ? `跟随 Bots 页预设 ${roleInfo.nativePreset}`
-            : '未配置回答 Agent'}）`
+    let roleDetail
+    if (roleInfo === undefined) roleDetail = '未知'
+    else if (roleInfo.unavailable) roleDetail = `预设不可用 · 配置 ${roleInfo.configured || '—'}`
+    else if (roleInfo.routed) {
+      const fallback = roleInfo.fallbackFrom ? `（配置的 ${roleInfo.fallbackFrom} 不可用，已回退）` : ''
+      const stale = roleInfo.activePreset !== undefined && roleInfo.activePreset !== roleInfo.preset
+        ? ` · 当前会话仍为 ${roleInfo.activePreset}（下一条消息切换到 ${roleInfo.preset}）`
+        : ''
+      roleDetail = `独立会话 · 预设 ${roleInfo.preset}${fallback}${stale}`
+    } else if (roleInfo.nativePreset) roleDetail = `跟随 Bots 页预设 ${roleInfo.nativePreset}`
+    else roleDetail = '未配置回答 Agent'
+    const roleLine = `角色：${roleInfo === undefined ? '未知' : `${roleInfo.roleLabel}（${roleDetail}）`}`
     const lines = [
       `发送者：${message.sender.id}`,
       `聊天：${message.chat.key}（${chatType}）${message.thread?.id ? `，线程 ${message.thread.id}` : ''}`,
@@ -398,11 +433,15 @@ export function createClawCommands(ctx, config = {}, options = {}) {
       if (name === 'effort') return await handleEffort(event, rawInput, bot)
 
       // Native read-only commands are always allowed (native parity). `/status` reports the sender's role session
-      // when role presets route them; otherwise the native plugin answers it.
+      // when role presets route them; when the bot already has role sessions, a native-following sender is scoped to
+      // the native session so native home discovery can never pick another role's record.
       if (name === 'status') {
         if (roles) {
           const target = await roles.describeRole(event, bot)
           if (target.routed) return await roles.runRoutedCommand(event, target, 'status', rawInput)
+          if (await roles.hasRoleSessionsForChat(event)) {
+            return await roles.runRoutedCommand(event, roles.nativeRouteFor(target), 'status', rawInput)
+          }
         }
         return next()
       }
@@ -414,10 +453,15 @@ export function createClawCommands(ctx, config = {}, options = {}) {
         await reply(event, DENIED_REPLY)
         return handled()
       }
-      // Role-routed senders act only on their own role session; everyone else keeps the native command path.
+      // Role-routed senders act only on their own role session. A native-following sender on a bot that has role
+      // sessions is scoped to the native session: native `/stop` targets every chat-bound record, so forwarding it
+      // could stop the other role's agent. The native row's own `allow`/`admins` gate is mirrored before redirecting.
       if (roles) {
         const target = await roles.describeRole(event, bot)
         if (target.routed) return await roles.runRoutedCommand(event, target, name, rawInput)
+        if (await roles.hasRoleSessionsForChat(event) && permittedByNative(event)) {
+          return await roles.runRoutedCommand(event, roles.nativeRouteFor(target), name, rawInput)
+        }
       }
       return next()
     } catch (error) {

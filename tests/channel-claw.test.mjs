@@ -22,6 +22,7 @@
  */
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { Config, apply, DEFAULT_IDLE_MS, DEFAULT_MIN_TOKENS } from '../packages/dsh-channel-claw/index.js'
@@ -456,4 +457,44 @@ test('mounts the role router and command layer as prepended im/message listeners
   assert.deepEqual(messageListeners.map(entry => entry.options), [{ prepend: true }, { prepend: true }])
   // The listeners are removed when the plugin stops (the fake context tracks them in its disposer closure).
   dispose()
+})
+
+test('re-prepends the command and role listeners when native session-commands becomes active or reloads', async () => {
+  const { ctx, listenerOptions, emit } = setup()
+  const dispose = apply(ctx, { idleMs: 10 * 60 * 1000, minTokens: 8000 })
+  const prepended = () => listenerOptions.filter(entry => entry.name === 'im/message' && entry.options?.prepend === true)
+  assert.equal(prepended().length, 2)
+  // The native im-session-commands row also prepends. A later mount/reload would put it in front of the Claw command
+  // gate and role router; the internal/status hook re-prepends both Claw listeners ahead of it.
+  emit('internal/status', { state: 2, runtime: { name: 'session-commands' } }, 0)
+  assert.equal(prepended().length, 4)
+  // Other fibers and inactive transitions do not churn the listeners.
+  emit('internal/status', { state: 2, runtime: { name: 'other-plugin' } }, 0)
+  emit('internal/status', { state: 1, runtime: { name: 'session-commands' } }, 2)
+  assert.equal(prepended().length, 4)
+  dispose()
+})
+
+test('the bundle patch declares both role presets with the intended capability split', () => {
+  const patch = readFileSync(new URL('../packages/dsh-channel-claw/cordis.patch.yml', import.meta.url), 'utf8')
+  const userStart = patch.indexOf('- id: preset-claw-user')
+  const adminStart = patch.indexOf('- id: preset-claw-admin')
+  assert.ok(userStart > 0 && adminStart > userStart, 'both preset rows must be declared in merge order')
+  const userBlock = patch.slice(userStart, adminStart)
+  const adminBlock = patch.slice(adminStart)
+  assert.match(userBlock, /id: claw-user/)
+  assert.match(adminBlock, /id: claw-admin/)
+  // The normal-user preset is the safe conversational set: web + compaction, no shell/filesystem/skills/subagents.
+  assert.match(userBlock, /@deepseek-ai\/dsh-tool-web/)
+  assert.match(userBlock, /@deepseek-ai\/dsh-command-compact/)
+  for (const forbidden of ['dsh-tool-bash', 'dsh-tool-fs', 'dsh-tool-skill', 'dsh-tool-subagent', 'dsh-tool-workflow', 'dsh-skill-filesystem']) {
+    assert.ok(!userBlock.includes(forbidden), `claw-user must not include ${forbidden}`)
+  }
+  // The admin preset mirrors standard minus the Web-profile management tools (and the document tool).
+  for (const required of ['dsh-tool-bash', 'dsh-tool-fs', 'dsh-tool-skill', 'dsh-tool-subagent', 'dsh-tool-workflow', 'dsh-command-compact']) {
+    assert.ok(adminBlock.includes(required), `claw-admin must include ${required}`)
+  }
+  for (const forbidden of ['dsh-tool-plugin-manager', 'dsh-tool-plugin-market', 'dsh-tool-cordis', 'dsh-present', 'dsh-tool-document']) {
+    assert.ok(!adminBlock.includes(forbidden), `claw-admin must not include ${forbidden}`)
+  }
 })

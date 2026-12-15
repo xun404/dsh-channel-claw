@@ -86,6 +86,12 @@ export const DEFAULT_USER_PRESET = 'claw-user'
 /** Same reset reason the native dispatcher uses when a bot's composition changed. */
 export const COMPOSITION_RESET_REASON = 'dispatcher:composition'
 
+/** Reset reason when a role returns from a follow-native period in which the native session saw activity. */
+export const ROLE_RESUME_REASON = 'claw-roles:resume'
+
+/** Process-local cap for role-command receipts (redelivery replay); old entries are dropped first. */
+const ROLE_RECEIPT_LIMIT = 256
+
 /** System-prompt section that supplies dispatcher guidance for role sessions (native uses `im:dispatcher`, 81). */
 export const ROLE_PROMPT_SECTION = { name: 'im:dispatcher:claw-roles', order: 82 }
 
@@ -125,8 +131,13 @@ export function roleSessionInfo(keyOrRecord) {
   const key = typeof keyOrRecord === 'string' ? keyOrRecord : keyOrRecord?.key
   if (typeof key !== 'string' || !key.startsWith(DISPATCHER_KEY_PREFIX)) return undefined
   const rest = key.slice(DISPATCHER_KEY_PREFIX.length)
-  if (rest.endsWith(`:${ROLE_ADMIN}`)) return { role: ROLE_ADMIN, sourceId: rest.slice(0, -(ROLE_ADMIN.length + 1)) }
-  if (rest.endsWith(`:${ROLE_USER}`)) return { role: ROLE_USER, sourceId: rest.slice(0, -(ROLE_USER.length + 1)) }
+  // Only connector sources (`im-connector:<bot id>`, the shape `sessionKeyFor` is called with for bots) may carry a
+  // role suffix. A hypothetical non-connector dispatcher whose id ends in `:admin`/`:user` stays native instead of
+  // being misread as a role key (role routing only exists for connector bots with a dispatch anyway).
+  if (rest.startsWith('im-connector:')) {
+    if (rest.endsWith(`:${ROLE_ADMIN}`)) return { role: ROLE_ADMIN, sourceId: rest.slice(0, -(ROLE_ADMIN.length + 1)) }
+    if (rest.endsWith(`:${ROLE_USER}`)) return { role: ROLE_USER, sourceId: rest.slice(0, -(ROLE_USER.length + 1)) }
+  }
   return { role: ROLE_NATIVE, sourceId: rest }
 }
 
@@ -252,8 +263,9 @@ export function createClawRoles(ctx, config = {}, options = {}) {
    * Resolve the role and the preset routing decision for one message sender.
    *
    * `routed` is true only when the sender's role has a usable preset that differs from the bot's native preset (and
-   * the source has a dispatcher at all). Commands use the same decision so `/new`, `/stop` and friends act on the
-   * role session exactly when the sender's messages go there.
+   * the source has a dispatcher at all). If a configured preset is missing/broken, the built-in preset for that role
+   * is tried next; when that is unavailable too, `unavailable` marks the role so a normal user fails closed instead of
+   * being routed to the bot's native (potentially admin-capable) preset. Commands use the same decision.
    */
   const describeRole = async (event, bot = identity.botInfo(event)) => {
     const admin = identity.isAdmin(event, bot)
@@ -263,26 +275,59 @@ export function createClawRoles(ctx, config = {}, options = {}) {
     const nativePreset = nativePresetOf(event, bot)
     const configured = configuredPreset(sourceId, role)
     const desired = configured === '' ? nativePreset : configured
-    const routed = dispatch !== undefined
-      && typeof dispatch.agentPreset === 'string'
-      && desired !== ''
-      && desired !== nativePreset
-      && await presetUsable(desired)
-    return {
+    const base = {
       role,
       roleLabel: ROLE_LABELS[role],
       admin,
       sourceId,
       nativePreset,
       configured,
-      preset: desired || nativePreset,
-      routed,
       key: sessionKeyFor(sourceId, role),
+    }
+    if (dispatch === undefined || typeof dispatch.agentPreset !== 'string' || desired === '' || desired === nativePreset) {
+      return { ...base, preset: desired || nativePreset, routed: false, unavailable: false }
+    }
+    let preset = desired
+    let fallbackFrom
+    let usable = await presetUsable(preset)
+    if (!usable) {
+      const builtin = role === ROLE_ADMIN ? DEFAULT_ADMIN_PRESET : DEFAULT_USER_PRESET
+      if (builtin !== preset && await presetUsable(builtin)) {
+        fallbackFrom = preset
+        preset = builtin
+        usable = true
+        ctx.logger?.warn?.(
+          `dsh-channel-claw: configured ${role} preset "${fallbackFrom}" is unavailable; using built-in "${builtin}"`,
+        )
+      }
+    }
+    if (!usable) {
+      return { ...base, preset: desired, routed: false, unavailable: true, ...(fallbackFrom === undefined ? {} : { fallbackFrom }) }
+    }
+    const routed = preset !== nativePreset
+    let activePreset
+    if (routed) {
+      try {
+        activePreset = ctx.im.sessions.get(base.key)?.composition?.agentPreset
+      } catch {
+        activePreset = undefined
+      }
+    }
+    return {
+      ...base,
+      preset,
+      routed,
+      unavailable: false,
+      ...(activePreset === undefined ? {} : { activePreset }),
+      ...(fallbackFrom === undefined ? {} : { fallbackFrom }),
     }
   }
 
   /** Serialized record updates per session key (chats dispatch in parallel). */
   const queues = new Map()
+
+  /** Role keys whose sender was last seen following the native path, with the observation time. */
+  const followedNative = new Map()
 
   /** Run one record update after every earlier update of the same key; the stored tail swallows rejections. */
   const runSerial = (key, update) => {
@@ -295,16 +340,19 @@ export function createClawRoles(ctx, config = {}, options = {}) {
   /**
    * Pick the output renderer for a role session.
    *
-   * Order: explicit bot dispatch output when it is not `none`; otherwise the native dispatcher record's output when
-   * it is not `none` (keeps Weixin's `weixin-answer` for existing bots); otherwise Claw's own final-answer fallback.
-   * The fallback only applies to role sessions because only they record `claw-role-answer`.
+   * Order: explicit bot dispatch output when it is not `none`; otherwise the native dispatcher record's output as-is
+   * — `weixin-answer` keeps Weixin's fallback and `none` preserves a platform with no automatic answer (for example
+   * Lark) instead of silently opting it into Claw's fallback; otherwise Claw's own final-answer renderer for a bot
+   * that has no native record yet (notably a fresh Weixin bot, whose first message routes straight to a role session).
    */
   const roleOutputFor = (sourceId, dispatch) => {
     const configured = typeof dispatch.output === 'string' ? dispatch.output : ''
     if (configured !== '' && configured !== 'none') return configured
     try {
       const native = ctx.im.sessions.get(sessionKeyFor(sourceId, ROLE_NATIVE))
-      if (typeof native?.output === 'string' && native.output !== '' && native.output !== 'none') return native.output
+      if (native !== undefined) {
+        return typeof native.output === 'string' && native.output !== '' ? native.output : 'none'
+      }
     } catch {
       // No native record readable: use the Claw fallback below.
     }
@@ -318,10 +366,19 @@ export function createClawRoles(ctx, config = {}, options = {}) {
     const output = roleOutputFor(route.sourceId, dispatch)
     return runSerial(route.key, async () => {
       let known = ctx.im.sessions.get(route.key)
-      if (known !== undefined && !isDeepStrictEqual(known.composition, composition)) {
-        await ctx.im.sessions.reset(route.key, COMPOSITION_RESET_REASON, { expectedGeneration: known.generation })
+      const followedAt = followedNative.get(route.key)
+      // Returning to a role preset after the sender used the native path: if the native session was active while the
+      // role session was untouched, resuming the old role context would silently mix two conversations. Reset once;
+      // the follow-native marker is consumed on the next routed message.
+      const resumed = known !== undefined && followedAt !== undefined && (known.lastActiveAt ?? 0) < followedAt
+      const compositionChanged = known !== undefined && !isDeepStrictEqual(known.composition, composition)
+      if (known !== undefined && (resumed || compositionChanged)) {
+        await ctx.im.sessions.reset(route.key, resumed ? ROLE_RESUME_REASON : COMPOSITION_RESET_REASON, {
+          expectedGeneration: known.generation,
+        })
         known = ctx.im.sessions.get(route.key)
       }
+      followedNative.delete(route.key)
       return await ctx.im.sessions.ensure({
         key: route.key,
         owner: ROLE_OWNER,
@@ -336,23 +393,50 @@ export function createClawRoles(ctx, config = {}, options = {}) {
    * The prepended `im/message` listener for role routing.
    *
    * Runs after the command layer (registered later, prepended to the front) and before platform answer listeners and
-   * the native dispatcher. Claims only addressed, non-command messages for which the sender's desired preset differs
-   * from the native preset; everything else passes through with `next()`.
+   * the native dispatcher. Every message that reaches this listener after the command layer declined it belongs to
+   * the sender's role: routed senders get it as model input in their role session (including unknown slash commands,
+   * which the native path would feed to its dispatcher too), while follow-native senders pass through with `next()`.
+   * A normal user never falls back to the native preset when the user preset cannot be loaded or delivery fails.
    */
   const handle = async (event, next) => {
     const message = event?.message
     if (!message || message.sender?.self === true || !message.addressed) return next()
-    // Commands belong to commands.js/native; never route them as model input here.
-    if (message.command !== undefined) return next()
     const dispatch = event?.source?.dispatch
     if (dispatch === undefined || typeof dispatch.agentPreset !== 'string') return next()
+    let route
     try {
       const bot = identity.botInfo(event)
-      const route = await describeRole(event, bot)
-      if (!route.routed) return next()
+      route = await describeRole(event, bot)
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-channel-claw: role resolution failed: ${errorText(error)}`)
+      let admin = false
+      try { admin = identity.isAdmin(event, identity.botInfo(event)) } catch {}
+      if (admin) return next()
+      await reply(event, '无法解析角色会话预设，已阻止本次消息以免回退到管理员预设。请联系管理员检查 Claw tools 配置。')
+      return { kind: 'handled', by: CLAW_ROLE_BY }
+    }
+    if (route.unavailable) {
+      if (route.role === ROLE_ADMIN) {
+        ctx.logger?.warn?.('dsh-channel-claw: admin role preset unavailable; falling back to native dispatcher')
+        return next()
+      }
+      await reply(
+        event,
+        `无法加载${route.roleLabel}的 Agent 预设（${route.configured} 不可用），已阻止本次消息以免回退到管理员预设。请联系管理员检查 Agent 预设配置。`,
+      )
+      return { kind: 'handled', by: CLAW_ROLE_BY }
+    }
+    if (!route.routed) {
+      followedNative.set(route.key, Date.now())
+      return next()
+    }
+    let deliveryAttempted = false
+    try {
+      const bot = identity.botInfo(event)
       const record = await ensureRoleSession(event, route, bot)
       const prior = ctx.im.sessions.deliveredTo(route.key, message.key)
       if (prior !== undefined) return { kind: 'handled', by: CLAW_ROLE_BY, sessions: [prior] }
+      deliveryAttempted = true
       await event.deliver(record.sessionId, {
         mode: dispatch.delivery ?? 'steer',
         media: true,
@@ -360,10 +444,13 @@ export function createClawRoles(ctx, config = {}, options = {}) {
       })
       return { kind: 'handled', by: CLAW_ROLE_BY, sessions: [record.sessionId] }
     } catch (error) {
-      // Routing is additive: a failure must not swallow the message. The native dispatcher answers with the native
-      // preset instead, and the warning explains why the role preset did not apply.
-      ctx.logger?.warn?.(`dsh-channel-claw: role routing failed; falling back to the native dispatcher: ${errorText(error)}`)
-      return next()
+      ctx.logger?.warn?.(`dsh-channel-claw: role routing failed: ${errorText(error)}`)
+      // A delivery attempt may already have left a pending intent in the role session, so falling back to the native
+      // dispatcher could deliver the same message twice. A normal user also must not fall back to a native preset that
+      // may carry admin tools; only an admin with a pre-delivery failure falls back.
+      if (!deliveryAttempted && route.role === ROLE_ADMIN) return next()
+      await reply(event, deliveryAttempted ? '角色会话投递失败，请稍后重试。' : '无法创建角色会话，请稍后重试。')
+      return { kind: 'handled', by: CLAW_ROLE_BY }
     }
   }
 
@@ -416,74 +503,139 @@ export function createClawRoles(ctx, config = {}, options = {}) {
     }
   }
 
+  /** Process-local role-command receipts: a redelivered message key replays the reply instead of re-executing. */
+  const commandReceipts = new Map()
+
+  /** Cached receipt of one role command message, if still fresh. */
+  const cachedCommand = (key) => {
+    if (typeof key !== 'string') return undefined
+    const entry = commandReceipts.get(key)
+    if (entry === undefined) return undefined
+    if (Date.now() - entry.at > 24 * 60 * 60 * 1000) {
+      commandReceipts.delete(key)
+      return undefined
+    }
+    return entry
+  }
+
+  /** Remember one handled command outcome; bounded so a long-running bot cannot grow it without limit. */
+  const rememberCommand = (key, text, sessions) => {
+    if (typeof key !== 'string') return
+    commandReceipts.set(key, { text, sessions, at: Date.now() })
+    while (commandReceipts.size > ROLE_RECEIPT_LIMIT) {
+      const oldest = commandReceipts.keys().next().value
+      if (oldest === undefined) break
+      commandReceipts.delete(oldest)
+    }
+  }
+
+  /** Whether any admin/user role session is bound to the message's chat (used to scope native-following commands). */
+  const hasRoleSessionsForChat = (event) => {
+    const chat = event?.message?.chat?.key
+    if (typeof chat !== 'string') return false
+    let records = []
+    try {
+      records = ctx.im.sessions.forChat(chat)
+    } catch {
+      return false
+    }
+    return records.some((record) => {
+      const info = roleSessionInfo(record)
+      return info !== undefined && info.role !== ROLE_NATIVE
+    })
+  }
+
+  /** Route a native-following sender's command to the bot's native session instead of chat-wide native discovery. */
+  const nativeRouteFor = (route) => ({
+    ...route,
+    role: ROLE_NATIVE,
+    roleLabel: ROLE_LABELS[ROLE_NATIVE],
+    key: sessionKeyFor(route.sourceId, ROLE_NATIVE),
+    routed: true,
+    unavailable: false,
+    preset: route.nativePreset || '未知',
+  })
+
   /**
-   * Execute one command that belongs to the sender's role session (or pass an unsupported passthrough command through
-   * the native fallback represented by `undefined`).
+   * Execute one command that belongs to the sender's role session (or the native session for a native-following
+   * sender when role sessions exist in the chat).
    *
-   * Callers (`commands.js`) have already resolved the route, applied permissions and special-cased read-only
-   * commands. `new`/`clear` reset only the sender's role session with a message-keyed operation id; `stop` cancels
-   * only that role's live agent; `status` reports the role session; other passthrough names run against the role
-   * agent through `ctx.commands.execute` and are refused with a clear hint when the active preset lacks the command.
+   * Callers (`commands.js`) have already resolved the route, applied permissions and special-cased read-only commands.
+   * `new`/`clear` reset only the sender's session in its home chat; `stop` cancels only that session's live agent and
+   * works from any bound chat; `status` reports it from its home chat; other passthrough names run against its agent
+   * through `ctx.commands.execute`. A process-local receipt per message key replays redeliveries without re-running
+   * side effects (`/new`/`/clear` additionally carry an idempotent operation id).
    */
   const runRoutedCommand = async (event, route, name, rawInput) => {
+    const messageKey = event?.message?.key
+    const cached = cachedCommand(messageKey)
+    if (cached !== undefined) {
+      await reply(event, cached.text)
+      return commandOutcome(cached.sessions)
+    }
     const record = roleRecord(route)
+    const messageChat = event?.message?.chat?.key
+    const boundToChat = record === undefined || record.bindings?.some(binding => binding.chat === messageChat) === true
+    const homeOfChat = record !== undefined && record.bindings?.some(binding => binding.chat === messageChat && binding.home === true) === true
+    const finish = async (text, sessions) => {
+      rememberCommand(messageKey, text, sessions)
+      await reply(event, text)
+      return commandOutcome(sessions)
+    }
+
     if (name === 'status') {
-      if (record === undefined) {
-        await reply(event, `当前还没有${route.roleLabel}会话；发送一条消息后会自动创建。`)
-        return commandOutcome()
+      if (record === undefined || !boundToChat) {
+        return await finish(`当前还没有${route.roleLabel}会话；发送一条消息后会自动创建。`, undefined)
+      }
+      if (!homeOfChat) {
+        return await finish(`当前聊天不是${route.roleLabel}会话的主会话；请在主会话查看 /status。`, undefined)
       }
       const agent = ctx.agents.get(record.sessionId)
       const queued = agent === undefined ? 0 : agent.inbox.nextTurn.length + agent.inbox.nextStep.length
       const composition = record.composition ?? {}
+      const activePreset = composition.agentPreset ?? route.preset
+      const presetNote = activePreset !== route.preset ? `（下一条消息将切换到 ${route.preset}）` : ''
       const lines = [
         `会话：${record.sessionId}`,
-        `角色：${route.roleLabel} · 预设 ${route.preset}`,
+        `角色：${route.roleLabel} · 预设 ${activePreset}${presetNote}`,
         `模型：${composition.provider}/${composition.model}`,
         `状态：${agent?.status === 'running' ? '运行中' : '空闲'}`,
         `排队：${queued}`,
         `最近活动：${ageText(Date.now() - record.lastActiveAt)}`,
       ]
-      await reply(event, lines.join('\n'))
-      return commandOutcome([record.sessionId])
+      return await finish(lines.join('\n'), [record.sessionId])
     }
     if (name === 'stop') {
-      if (record === undefined) {
-        await reply(event, '没有正在运行的会话。')
-        return commandOutcome()
-      }
+      if (record === undefined || !boundToChat) return await finish('没有正在运行的会话。', undefined)
       const stopped = await ctx.im.sessions.stop(record.key)
-      await reply(event, stopped ? `已停止${route.roleLabel}会话。` : '没有正在运行的会话。')
-      return commandOutcome(stopped ? [record.sessionId] : undefined)
+      return await finish(stopped ? `已停止${route.roleLabel}会话。` : '没有正在运行的会话。', stopped ? [record.sessionId] : undefined)
     }
     if (name === 'new' || name === 'clear') {
-      if (record === undefined) {
-        await reply(event, `当前还没有${route.roleLabel}会话。`)
-        return commandOutcome()
+      if (record === undefined || !boundToChat) return await finish(`当前还没有${route.roleLabel}会话。`, undefined)
+      if (!homeOfChat) {
+        return await finish(`当前聊天不是${route.roleLabel}会话的主会话，无法重置；请在主会话发送 /new。`, undefined)
       }
       const replaced = await ctx.im.sessions.reset(record.key, `${CLAW_ROLE_BY}:/${name}`, {
         operationId: `${CLAW_ROLE_BY}:${name}:${event.message.key}`,
         expectedGeneration: record.generation,
       })
-      if (replaced === undefined) {
-        await reply(event, '会话已被其他操作更新，请重试。')
-        return commandOutcome()
-      }
-      await reply(event, `已重置${route.roleLabel}会话，下一条消息将开始新的上下文。`)
-      return commandOutcome([replaced])
+      if (replaced === undefined) return await finish('会话已被其他操作更新，请重试。', undefined)
+      return await finish(`已重置${route.roleLabel}会话，下一条消息将开始新的上下文。`, [replaced])
     }
 
-    // Native passthrough command (for example `/compact`): run against the role's agent instead of the native
-    // command plugin's chat-wide home lookup, so the admin and user sessions cannot act on each other.
-    if (record === undefined) {
-      await reply(event, `当前还没有${route.roleLabel}会话，无法执行 /${name}。`)
-      return commandOutcome()
+    // Native passthrough command (for example `/compact`): run against the session's agent instead of the native
+    // command plugin's chat-wide home lookup, so admin and user sessions cannot act on each other.
+    if (record === undefined || !boundToChat) {
+      return await finish(`当前还没有${route.roleLabel}会话，无法执行 /${name}。`, undefined)
+    }
+    if (!homeOfChat) {
+      return await finish(`当前聊天不是${route.roleLabel}会话的主会话，无法在此执行 /${name}。`, undefined)
     }
     let agent
     try {
       agent = await ctx.im.sessions.agent(record.sessionId)
     } catch (error) {
-      await reply(event, `无法打开${route.roleLabel}会话：${errorText(error)}`)
-      return commandOutcome()
+      return await finish(`无法打开${route.roleLabel}会话：${errorText(error)}`, undefined)
     }
     let available = true
     try {
@@ -492,29 +644,31 @@ export function createClawRoles(ctx, config = {}, options = {}) {
     } catch {
       available = true
     }
-    if (!available) {
-      await reply(event, `当前 Agent 预设未提供 /${name} 命令。`)
-      return commandOutcome()
-    }
+    if (!available) return await finish(`当前 Agent 预设未提供 /${name} 命令。`, undefined)
     if (typeof ctx.commands?.execute !== 'function') {
-      await reply(event, `当前部署无法执行 /${name}。`)
-      return commandOutcome()
+      return await finish(`当前部署无法执行 /${name}。`, undefined)
     }
     const input = rawInput === '' ? '' : ` ${rawInput}`
     const execution = await ctx.commands.execute(agent, `/${name}${input}`, [], new AbortController().signal)
-    await reply(event, execution?.result?.text ?? '命令已执行。')
-    return commandOutcome([record.sessionId])
+    const activePreset = record.composition?.agentPreset ?? route.preset
+    const staleNote = activePreset !== route.preset
+      ? `\n（当前会话仍使用预设 ${activePreset}，下一条消息将切换到 ${route.preset}）`
+      : ''
+    return await finish(`${execution?.result?.text ?? '命令已执行。'}${staleNote}`, [record.sessionId])
   }
 
   return {
     handle,
     describeRole,
     runRoutedCommand,
+    nativeRouteFor,
+    hasRoleSessionsForChat,
     promptFor,
     invalidatePresetCache,
     roleOutputFor,
     helpers: { configuredPreset, nativePresetOf, presetUsable },
   }
+
 }
 
 /**

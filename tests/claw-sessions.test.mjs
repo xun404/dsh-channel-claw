@@ -158,6 +158,18 @@ test('sessions are only listed for current bots; without a connector dispatcher 
   assert.deepEqual(fallback.list().map(bot => bot.sourceId), [SOURCE_A, 'im-connector:bot-x'])
   assert.equal(fallback.list()[0].label, null)
   assert.deepEqual(fallback.list()[1].sessions.map(session => session.role), ['user'])
+
+  // A mounted connector with zero bots means the last bot was deleted: stale dispatcher records must NOT become
+  // reachable through the fallback (only an absent/unreadable connector may derive sources from records).
+  const mountedEmpty = createClawSessions(setup({
+    bots: [],
+    sessions: {
+      [nativeKey('im-connector:bot-gone')]: recordOf('im-connector:bot-gone'),
+      [roleKey('im-connector:bot-gone', 'admin')]: recordOf('im-connector:bot-gone', { role: 'admin' }),
+    },
+  }).ctx)
+  assert.deepEqual(mountedEmpty.list(), [])
+  assert.deepEqual(mountedEmpty.knownSources(), [])
 })
 
 test('clearing one role session resets only that session with the native reason and generation guard', async () => {
@@ -319,6 +331,10 @@ test('the HTTP route serves GET session lists and validated POST clears', async 
   assert.equal((await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{bad' }))).status, 400)
   assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '[]' }))).json(), { ok: false, error: 'invalid-body' })
   assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":5}' }))).json(), { ok: false, error: 'invalid-source' })
+  // An explicitly empty/whitespace sourceId must be rejected, never treated as a clear-all request.
+  assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":""}' }))).json(), { ok: false, error: 'invalid-source' })
+  assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":"   ","role":"native"}' }))).json(), { ok: false, error: 'invalid-source' })
+  assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":"im-connector:bot-a","role":""}' }))).json(), { ok: false, error: 'invalid-role' })
   assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":"im-connector:bot-a","role":"owner"}' }))).json(), { ok: false, error: 'invalid-role' })
   assert.deepEqual(await (await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"role":"admin"}' }))).json(), { ok: false, error: 'invalid-source' })
   const unknown = await routes.fetch(new Request(`http://host${SESSIONS_PATH}`, { method: 'POST', body: '{"sourceId":"im-connector:bot-forged"}' }))

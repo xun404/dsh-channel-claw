@@ -438,21 +438,42 @@ export function apply(ctx, config = {}) {
 
   // Chat commands, permission layer and role-preset routing. Both are prepended `im/message` listeners; Cordis
   // unshifts prepended listeners, so the command listener registered *second* runs first: commands are answered or
-  // gated before the role router, and only non-command addressed messages reach role routing. Disposing this plugin
-  // removes both listeners and leaves the native commands/dispatcher in charge.
+  // gated before the role router, and only messages the command layer declines reach role routing. Disposing this
+  // plugin removes both listeners and leaves the native commands/dispatcher in charge.
   const identity = createClawIdentity(ctx, config)
   const roles = createClawRoles(ctx, config, { identity })
   const clawCommands = createClawCommands(ctx, config, { identity, roles })
-  const roleListener = ctx.on(
-    'im/message',
-    (event, next) => roles.handle(event, next),
-    { prepend: true },
-  )
-  const commandListener = ctx.on(
-    'im/message',
-    (event, next) => clawCommands.handle(event, next),
-    { prepend: true },
-  )
+  let roleListener
+  let commandListener
+  const unmountMessageListeners = () => {
+    if (roleListener !== undefined) {
+      try { roleListener() } catch {}
+      roleListener = undefined
+    }
+    if (commandListener !== undefined) {
+      try { commandListener() } catch {}
+      commandListener = undefined
+    }
+  }
+  const mountMessageListeners = () => {
+    unmountMessageListeners()
+    // Role router first, command layer second: unshift order means the command layer ends up in front and runs first.
+    roleListener = ctx.on('im/message', (event, next) => roles.handle(event, next), { prepend: true })
+    commandListener = ctx.on('im/message', (event, next) => clawCommands.handle(event, next), { prepend: true })
+  }
+  mountMessageListeners()
+  // The native `im-session-commands` plugin also prepends its listener. Loader entries mount concurrently and a
+  // reload/toggle of that row prepends it again *in front of* ours, which would let native `/help`, `/status`, `/new`,
+  // `/stop` and `/compact` run before the Claw permission gate and role scoping. Re-prepend whenever a
+  // `session-commands` fiber becomes active so Claw deterministically judges first without depending on load timing.
+  const nativeOrderListener = ctx.on('internal/status', (fiber) => {
+    if (fiber?.state !== 2) return
+    const nativeCommands = fiber?.runtime?.name === 'session-commands'
+      || fiber?.entry?.options?.id === 'im-session-commands'
+    if (!nativeCommands) return
+    mountMessageListeners()
+    ctx.logger?.info?.('dsh-channel-claw: native session-commands became active; command/role listeners re-prepended ahead of it')
+  })
 
   // Dispatcher guidance for role sessions. The native `im:dispatcher` section (order 81) only knows native
   // dispatchers; this section returns the bot's dispatch prompt for role sessions and an empty string otherwise.
@@ -481,8 +502,8 @@ export function apply(ctx, config = {}) {
   }
 
   const disposers = [
-    roleListener,
-    commandListener,
+    () => { unmountMessageListeners() },
+    nativeOrderListener,
     ...(typeof disposeRoleOutput === 'function' ? [disposeRoleOutput] : []),
     // Any durable activity of a hosted session restarts its idle window: a user message, a turn, or a step.
     ctx.on('session/event', (session, event) => {

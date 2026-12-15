@@ -27,12 +27,14 @@ import {
   DEFAULT_USER_PRESET,
   roleSessionInfo,
   ROLE_OUTPUT,
+  ROLE_RESUME_REASON,
   sessionKeyFor,
 } from '../packages/dsh-channel-claw/roles.js'
 
 const SOURCE = 'im-connector:bot-a'
 const BOT_ID = 'bot-a'
 const CHAT = 'weixin:app|chat1'
+const CHAT2 = 'weixin:app|chat2'
 const OWNER = 'owner-1'
 const ADMIN_LISTED = 'listed-admin'
 const NORMAL = 'user-2'
@@ -58,6 +60,7 @@ function setup({
   history = { latest: () => undefined },
   commandNames = ['compact'],
   outputRegister,
+  nativeRow,
 } = {}) {
   const state = {
     config,
@@ -82,6 +85,7 @@ function setup({
     sessions: {
       get: key => state.sessions.get(typeof key === 'string' ? key : key),
       list: () => [...state.sessions.values()],
+      forChat: chat => [...state.sessions.values()].filter(record => (record.bindings ?? []).some(binding => binding.chat === chat)),
       of: sessionId => findRecordBySession(sessionId),
       ensure: async (spec) => {
         const previous = state.sessions.get(spec.key)
@@ -155,6 +159,11 @@ function setup({
             if (!state.presets.has(id)) throw new Error(`Unknown agent preset: ${id}`)
             return { id }
           },
+        }
+      }
+      if (name === 'configEditor' && nativeRow !== undefined) {
+        return {
+          entries: () => [{ options: { id: 'im-session-commands', config: nativeRow } }],
         }
       }
       return undefined
@@ -357,6 +366,21 @@ test('role session output prefers the bot output, then the native record output,
   await existingRoles.handle(makeEvent(existing.state, { sender: NORMAL, messageKey: 'm2' }), next)
   assert.equal(existing.state.sessions.get(sessionKeyFor(SOURCE, 'user')).output, 'weixin-answer')
 
+  // An existing native record with output none preserves the platform's no-auto-answer behaviour (e.g. Lark);
+  // Claw's fallback is only for a bot with no native record yet.
+  const quiet = setup({
+    records: {
+      [sessionKeyFor(SOURCE, 'native')]: {
+        key: sessionKeyFor(SOURCE, 'native'), owner: 'dispatcher', output: 'none',
+        composition: { ...NATIVE_DISPATCH }, bindings: [{ chat: CHAT, writable: true, home: true }],
+        sessionId: 'im-native-2', generation: 0, createdAt: 1, lastActiveAt: 2,
+      },
+    },
+  })
+  const quietRoles = createClawRoles(quiet.ctx, quiet.state.config)
+  await quietRoles.handle(makeEvent(quiet.state, { sender: NORMAL, messageKey: 'm2b' }), next)
+  assert.equal(quiet.state.sessions.get(sessionKeyFor(SOURCE, 'user')).output, 'none')
+
   // An explicit non-none dispatch output wins over both.
   const explicit = setup({ dispatch: { ...NATIVE_DISPATCH, output: 'custom-output' } })
   const explicitRoles = createClawRoles(explicit.ctx, explicit.state.config)
@@ -392,8 +416,10 @@ test('changing the preset resets that role session; a redelivered message is not
   assert.equal(state.deliveries.length, deliveriesBefore)
 })
 
-test('role routing ignores non-addressed, self, and command messages and passes them to next()', async () => {
-  const { ctx, state } = setup({})
+test('role routing ignores non-addressed/self messages but routes unknown commands to the sender role session', async () => {
+  // A chat may have one role following native and the other routed (mixed configuration).
+  const config = { botAdminPreset: { [SOURCE]: 'claw-admin' }, botUserPreset: { [SOURCE]: '' } }
+  const { ctx, state } = setup({ config })
   const roles = createClawRoles(ctx, state.config)
   let nextCalls = 0
   const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
@@ -403,10 +429,31 @@ test('role routing ignores non-addressed, self, and command messages and passes 
   const unaddressed = makeEvent(state, { sender: OWNER, messageKey: 'm2' })
   unaddressed.message.addressed = false
   await roles.handle(unaddressed, nextFn)
-  const command = makeEvent(state, { sender: OWNER, messageKey: 'm3', command: { name: 'new', rawInput: '' } })
-  await roles.handle(command, nextFn)
-  assert.equal(nextCalls, 3)
+  assert.equal(nextCalls, 2)
   assert.equal(state.sessions.size, 0)
+
+  // Commands the Claw/native command layers decline (an unknown `/name`, a missing passthrough) reach the role
+  // router as model input. A routed sender must use the role session — not `next()` into the native dispatcher, which
+  // would apply the bot's native preset (possibly admin-capable tools) to the user's message.
+  const unknownAdmin = await roles.handle(
+    makeEvent(state, { sender: OWNER, messageKey: 'm3', command: { name: 'unknowncmd', rawInput: 'x' }, text: '/unknowncmd x' }),
+    nextFn,
+  )
+  assert.equal(unknownAdmin.by, CLAW_ROLE_BY)
+  assert.equal(nextCalls, 2)
+  assert.equal(state.sessions.size, 1)
+  const adminRecord = state.sessions.get(sessionKeyFor(SOURCE, 'admin'))
+  assert.equal(adminRecord.composition.agentPreset, 'claw-admin')
+  assert.equal(state.deliveries.at(-1).sessionId, adminRecord.sessionId)
+
+  // The same unknown command from a native-following sender keeps the native path.
+  const unknownUser = await roles.handle(
+    makeEvent(state, { sender: NORMAL, messageKey: 'm4', command: { name: 'unknowncmd', rawInput: 'y' }, text: '/unknowncmd y' }),
+    nextFn,
+  )
+  assert.deepEqual(unknownUser, { kind: 'native' })
+  assert.equal(nextCalls, 3)
+  assert.equal(state.sessions.has(sessionKeyFor(SOURCE, 'user')), false)
 })
 
 /** Create both role sessions through the router, returning their records. */
@@ -450,7 +497,7 @@ test('/status and /whoami report the sender role and preset without touching the
 
   // The same command layer surfaces the role note in /help.
   await commands.handle(makeEvent(state, { sender: NORMAL, messageKey: 'c5', command: { name: 'help', rawInput: '' } }), nextFn)
-  assert.match(state.replies.at(-1).content, /角色会话：管理员与普通用户各自使用独立会话与 Agent 预设/)
+  assert.match(state.replies.at(-1).content, /角色会话（启用角色预设时）：管理员与普通用户各自使用独立会话与 Agent 预设/)
   assert.equal(nextCalls, 0)
 })
 
@@ -606,4 +653,266 @@ test('the Claw final-answer fallback publishes only a completed turn that answer
   assert.equal(sent.length, 0)
   dispose()
   assert.equal(renderer, undefined)
+})
+
+
+test('a missing configured preset falls back to the role built-in before the native dispatcher', async () => {
+  // The bot native preset is `chat`; the configured user preset is a typo. Normal users must stay on the safe built-in
+  // `claw-user`, never silently gain the native (possibly `standard`) preset.
+  const { ctx, state } = setup({ config: { botUserPreset: { [SOURCE]: 'ghost' } } })
+  const roles = createClawRoles(ctx, state.config)
+  let nextCalls = 0
+  const outcome = await roles.handle(makeEvent(state, { sender: NORMAL, messageKey: 'm1' }), async () => {
+    nextCalls += 1
+    return { kind: 'native' }
+  })
+  assert.equal(outcome.by, CLAW_ROLE_BY)
+  assert.equal(nextCalls, 0)
+  assert.equal(state.sessions.get(sessionKeyFor(SOURCE, 'user')).composition.agentPreset, 'claw-user')
+  assert.ok(state.warnings.some(line => line.includes('ghost') && line.includes('claw-user')), 'the fallback is logged')
+})
+
+test('a normal user fails closed when neither the configured nor built-in preset is usable', async () => {
+  const { ctx, state } = setup({ presets: ['chat'], config: { botUserPreset: { [SOURCE]: 'ghost' } } })
+  const roles = createClawRoles(ctx, state.config)
+  let nextCalls = 0
+  const outcome = await roles.handle(makeEvent(state, { sender: NORMAL, messageKey: 'm1' }), async () => {
+    nextCalls += 1
+    return { kind: 'native' }
+  })
+  assert.equal(outcome.by, CLAW_ROLE_BY)
+  assert.equal(nextCalls, 0, 'a normal user must not fall back to the native preset when the user preset is unusable')
+  assert.equal(state.sessions.size, 0)
+  assert.equal(state.deliveries.length, 0)
+  assert.match(state.replies.at(-1).content, /无法加载普通用户的 Agent 预设（ghost 不可用）/)
+  assert.match(state.replies.at(-1).content, /以免回退到管理员预设/)
+
+  // `botUserPreset: ''` is the explicit follow-native choice and still takes the native path, even when claw-user is
+  // not installed: only a missing *configured* preset is treated as an unavailable role preset.
+  const following = setup({ presets: ['chat'], config: { botUserPreset: { [SOURCE]: '' } } })
+  const followingRoles = createClawRoles(following.ctx, following.state.config)
+  let followNext = 0
+  await followingRoles.handle(makeEvent(following.state, { sender: NORMAL, messageKey: 'm2' }), async () => {
+    followNext += 1
+    return { kind: 'native' }
+  })
+  assert.equal(followNext, 1)
+})
+
+test('a delivery failure fails closed instead of falling back to native; only an admin pre-delivery failure falls back', async () => {
+  const { ctx, state } = setup({})
+  const roles = createClawRoles(ctx, state.config)
+  let nextCalls = 0
+  const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
+
+  const failingUser = makeEvent(state, { sender: NORMAL, messageKey: 'm1' })
+  failingUser.deliver = async () => { throw new Error('store unavailable') }
+  const userOutcome = await roles.handle(failingUser, nextFn)
+  assert.equal(userOutcome.by, CLAW_ROLE_BY)
+  assert.equal(nextCalls, 0, 'a failed role delivery must not be duplicated into the native session')
+  assert.match(state.replies.at(-1).content, /角色会话投递失败/)
+
+  // An admin delivery failure is also not duplicated into the native session.
+  const failingAdmin = makeEvent(state, { sender: OWNER, messageKey: 'm2' })
+  failingAdmin.deliver = async () => { throw new Error('store unavailable') }
+  const adminOutcome = await roles.handle(failingAdmin, nextFn)
+  assert.equal(adminOutcome.by, CLAW_ROLE_BY)
+  assert.equal(nextCalls, 0)
+
+  // Pre-delivery failure for an admin (no pending intent yet) may still fall back to native safely.
+  const originalEnsure = ctx.im.sessions.ensure
+  ctx.im.sessions.ensure = async () => { throw new Error('cannot create role session') }
+  const preDelivery = await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'm3' }), nextFn)
+  ctx.im.sessions.ensure = originalEnsure
+  assert.deepEqual(preDelivery, { kind: 'native' })
+  assert.equal(nextCalls, 1)
+})
+
+test('a native-following sender is scoped to the native session when the chat also has role sessions', async () => {
+  const config = { botAdminPreset: { [SOURCE]: 'claw-admin' }, botUserPreset: { [SOURCE]: '' } }
+  const nativeKey = sessionKeyFor(SOURCE, 'native')
+  const adminKey = sessionKeyFor(SOURCE, 'admin')
+  const nativeAgent = { session: { id: 'im-native-1', header: { id: 'im-native-1' } }, status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  const { ctx, state } = setup({
+    config,
+    records: {
+      [nativeKey]: {
+        key: nativeKey, owner: 'dispatcher', output: 'none', composition: { ...NATIVE_DISPATCH },
+        bindings: [{ chat: CHAT, writable: true, home: true }], sessionId: 'im-native-1', generation: 0,
+        createdAt: 1, lastActiveAt: 2,
+      },
+    },
+    agents: { 'im-native-1': nativeAgent },
+  })
+  const roles = createClawRoles(ctx, state.config)
+  await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'seed-admin' }), next)
+  const adminRecord = state.sessions.get(adminKey)
+  const adminAgent = { session: { id: adminRecord.sessionId, header: { id: adminRecord.sessionId } }, status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  state.agents.set(adminRecord.sessionId, adminAgent)
+  const identity = createClawIdentity(ctx, state.config)
+  const commands = createClawCommands(ctx, state.config, { identity, roles })
+  let nextCalls = 0
+  const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
+
+  // Normal user follows native; /stop must cancel the native agent only, never the admin role agent.
+  await commands.handle(makeEvent(state, { sender: NORMAL, messageKey: 's1', command: { name: 'stop', rawInput: '' } }), nextFn)
+  assert.equal(nextCalls, 0)
+  assert.deepEqual(state.stopCalls, [nativeKey])
+  assert.equal(nativeAgent.status, 'idle')
+  assert.equal(adminAgent.status, 'running')
+  assert.match(state.replies.at(-1).content, /已停止默认会话/)
+
+  // /status reports the native session, not the admin role session (which would leak the admin session id).
+  await commands.handle(makeEvent(state, { sender: NORMAL, messageKey: 's2', command: { name: 'status', rawInput: '' } }), nextFn)
+  assert.equal(nextCalls, 0)
+  assert.match(state.replies.at(-1).content, /会话：im-native-1/)
+  assert.match(state.replies.at(-1).content, /角色：默认 · 预设 chat/)
+  assert.doesNotMatch(state.replies.at(-1).content, new RegExp(adminRecord.sessionId))
+
+  // /new resets the native session only.
+  await commands.handle(makeEvent(state, { sender: NORMAL, messageKey: 's3', command: { name: 'new', rawInput: '' } }), nextFn)
+  assert.equal(state.resetCalls.length, 1)
+  assert.equal(state.resetCalls[0].key, nativeKey)
+  assert.equal(state.sessions.get(adminKey).generation, adminRecord.generation)
+
+  // /compact runs against the native agent only (the native session was reset above, so compare with its current id).
+  const nativeNow = state.sessions.get(nativeKey).sessionId
+  await commands.handle(makeEvent(state, { sender: NORMAL, messageKey: 's4', command: { name: 'compact', rawInput: '' } }), nextFn)
+  assert.equal(state.executeCalls.length, 1)
+  assert.equal(state.executeCalls[0].agent.session.id, nativeNow)
+  assert.notEqual(state.executeCalls[0].agent.session.id, adminRecord.sessionId)
+
+  // The routed admin's /stop still targets the admin role agent only.
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 's5', command: { name: 'stop', rawInput: '' } }), nextFn)
+  assert.equal(adminAgent.status, 'idle')
+  assert.equal(nativeAgent.status, 'idle')
+  assert.ok(state.stopCalls.includes(adminKey))
+  assert.equal(nextCalls, 0)
+})
+
+test('native allow=admins is mirrored before redirecting a native-following sender', async () => {
+  const config = { botAdminPreset: { [SOURCE]: 'claw-admin' }, botUserPreset: { [SOURCE]: '' } }
+  const { ctx, state } = setup({ config, nativeRow: { allow: 'admins', admins: [OWNER] } })
+  const roles = createClawRoles(ctx, state.config)
+  await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'seed-admin' }), next)
+  const adminRecord = state.sessions.get(sessionKeyFor(SOURCE, 'admin'))
+  const adminAgent = { session: { id: adminRecord.sessionId, header: { id: adminRecord.sessionId } }, status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  state.agents.set(adminRecord.sessionId, adminAgent)
+  const identity = createClawIdentity(ctx, state.config)
+  const commands = createClawCommands(ctx, state.config, { identity, roles })
+  let nextCalls = 0
+  const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
+  // The normal user is allowed by Claw's default gate but denied by the native row; forwarding lets the native plugin
+  // deny the command without stopping anything, rather than bypassing its authority.
+  await commands.handle(makeEvent(state, { sender: NORMAL, messageKey: 'a1', command: { name: 'stop', rawInput: '' } }), nextFn)
+  assert.equal(nextCalls, 1)
+  assert.deepEqual(state.stopCalls, [])
+  assert.equal(adminAgent.status, 'running')
+})
+
+test('role /new, /status and passthrough commands require the role session home chat; /stop works from any bound chat', async () => {
+  const { state, commands } = await seedRoleSessions()
+  const adminKey = sessionKeyFor(SOURCE, 'admin')
+  const adminRecord = state.sessions.get(adminKey)
+  let nextCalls = 0
+  const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
+
+  // The test commands instance already holds its own role router; append the second chat binding to the admin role
+  // record (the same shape bindingsWith produces for a routed message from CHAT2) without changing its home.
+  state.sessions.set(adminKey, {
+    ...adminRecord,
+    bindings: [...adminRecord.bindings, { chat: CHAT2, writable: true }],
+  })
+  const adminAgent = { session: { id: adminRecord.sessionId, header: { id: adminRecord.sessionId } }, status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  state.agents.set(adminRecord.sessionId, adminAgent)
+
+  // Non-home chat: /new, /status and /compact are refused; nothing is reset or executed.
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'h1', chatKey: CHAT2, command: { name: 'new', rawInput: '' } }), nextFn)
+  assert.equal(nextCalls, 0)
+  assert.equal(state.resetCalls.length, 0)
+  assert.equal(state.sessions.get(adminKey).generation, adminRecord.generation)
+  assert.match(state.replies.at(-1).content, /不是管理员会话的主会话，无法重置/)
+
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'h2', chatKey: CHAT2, command: { name: 'status', rawInput: '' } }), nextFn)
+  assert.match(state.replies.at(-1).content, /不是管理员会话的主会话；请在主会话查看 \/status/)
+
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'h3', chatKey: CHAT2, command: { name: 'compact', rawInput: '' } }), nextFn)
+  assert.equal(state.executeCalls.length, 0)
+  assert.match(state.replies.at(-1).content, /不是管理员会话的主会话，无法在此执行 \/compact/)
+
+  // /stop is allowed from any bound chat (native `/stop` also targets any chat-bound record).
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'h4', chatKey: CHAT2, command: { name: 'stop', rawInput: '' } }), nextFn)
+  assert.equal(adminAgent.status, 'idle')
+  assert.deepEqual(state.stopCalls, [adminKey])
+
+  // Home chat: /new resets the admin session as usual.
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'h5', chatKey: CHAT, command: { name: 'new', rawInput: '' } }), nextFn)
+  assert.equal(state.resetCalls.length, 1)
+  assert.equal(state.resetCalls[0].key, adminKey)
+  assert.equal(state.sessions.get(adminKey).generation, adminRecord.generation + 1)
+  assert.equal(nextCalls, 0)
+})
+
+test('role command redeliveries replay the recorded reply without re-running side effects', async () => {
+  const { state, commands } = await seedRoleSessions()
+  const adminRecord = state.sessions.get(sessionKeyFor(SOURCE, 'admin'))
+  const adminAgent = { session: { id: adminRecord.sessionId, header: { id: adminRecord.sessionId } }, status: 'running', inbox: { nextTurn: [], nextStep: [] } }
+  state.agents.set(adminRecord.sessionId, adminAgent)
+  let nextCalls = 0
+  const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
+
+  // First /compact executes once; a redelivery of the same message key replays the reply and does not execute again.
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'r1', command: { name: 'compact', rawInput: '' } }), nextFn)
+  assert.equal(state.executeCalls.length, 1)
+  const firstReply = state.replies.at(-1).content
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'r1', command: { name: 'compact', rawInput: '' } }), nextFn)
+  assert.equal(state.executeCalls.length, 1)
+  assert.equal(state.replies.at(-1).content, firstReply)
+
+  // First /stop cancels the admin agent; a redelivery must not stop a later running turn.
+  adminAgent.status = 'running'
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'r2', command: { name: 'stop', rawInput: '' } }), nextFn)
+  assert.equal(adminAgent.status, 'idle')
+  const stopCalls = state.stopCalls.length
+  adminAgent.status = 'running' // a later turn started
+  await commands.handle(makeEvent(state, { sender: OWNER, messageKey: 'r2', command: { name: 'stop', rawInput: '' } }), nextFn)
+  assert.equal(state.stopCalls.length, stopCalls)
+  assert.equal(adminAgent.status, 'running', 'the redelivered /stop must not cancel the later turn')
+  assert.equal(nextCalls, 0)
+})
+
+
+test('returning from a follow-native period with native activity resets the old role session once', async () => {
+  const config = { botAdminPreset: { [SOURCE]: 'claw-admin' } }
+  const { ctx, state } = setup({ config })
+  const roles = createClawRoles(ctx, state.config)
+  let nextCalls = 0
+  const nextFn = async () => { nextCalls += 1; return { kind: 'native' } }
+
+  await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'm1' }), nextFn)
+  const adminKey = sessionKeyFor(SOURCE, 'admin')
+  assert.equal(state.sessions.get(adminKey).generation, 0)
+
+  // The operator switches the admin role to follow the Bots-page preset; a message goes to the native session while
+  // the role session sits idle.
+  config.botAdminPreset = { [SOURCE]: '' }
+  await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'm2' }), nextFn)
+  assert.equal(nextCalls, 1)
+
+  // Switching back must not resume the pre-switch role context (two conversations would be mixed): the next routed
+  // message resets the role session once, then reuses the fresh one.
+  config.botAdminPreset = { [SOURCE]: 'claw-admin' }
+  const resumed = await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'm3' }), nextFn)
+  assert.equal(resumed.by, CLAW_ROLE_BY)
+  assert.equal(nextCalls, 1)
+  assert.equal(state.resetCalls.length, 1)
+  assert.equal(state.resetCalls[0].key, adminKey)
+  assert.equal(state.resetCalls[0].reason, ROLE_RESUME_REASON)
+  assert.equal(state.sessions.get(adminKey).generation, 1)
+  const firstAfterResume = state.sessions.get(adminKey).sessionId
+  assert.equal(state.deliveries.at(-1).sessionId, firstAfterResume)
+
+  await roles.handle(makeEvent(state, { sender: OWNER, messageKey: 'm4' }), nextFn)
+  assert.equal(state.resetCalls.length, 1, 'the follow-native marker was consumed; later messages reuse the fresh session')
+  assert.equal(state.sessions.get(adminKey).sessionId, firstAfterResume)
 })
